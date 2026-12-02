@@ -38,9 +38,13 @@ window.YOKOKU_CONFIG = {
   },
 
   // ---- 9-3 群予告 ----
+  // 注記 (監査で確定): reliability 0.85 は現行ゲート (yokokuLevel>=5) では構造上不可能。
+  // 金以上 ⟺ 最良ティア>=5 であり、予告レベル>=5 は最良ティア>=5 の時にしか出ないため、
+  // ゲート通過時点で信頼度は定義上 100% になる。85% にするにはゲート自体 (予告レベルと
+  // 最良ティアの対応) を変える必要があり、予告系全体の設計に波及するため現行は注記に留める。
   crowd: {
     appearancePerSpin: 0.005,     // スピンあたり
-    reliability: 0.85,
+    reliability: 0.85,            // 設計値 (現行ゲートでは実効100%になる。上記注記参照)
     requiresYokokuLevel: 5        // 金予告以上が確定しているスピンでのみ抽選
   },
 
@@ -86,7 +90,11 @@ window.YOKOKU_CONFIG = {
   //   r'_s = 1 - (1 - r_s) * c,  c = (1 - p) / (1 - Σ a_s r_s) = (1-p)/0.82
   // これにより 出現率×信頼度' の加重平均がエンジン基礎確率 p に一致する。
   // SU段階の抽選は goldPlus 条件付き分布 P(s|gold), P(s|not) で行う。
-  engineGoldPlusRate: { talk: 0.296, song: 0.26 },
+  // 実測値 (2026-12-03, simulate-v4 実物移植 20,000周): 実況 15.05% / 歌 13.03%。
+  // 旧値 (0.296/0.26) は v2 エンジン時代の実測で、現行エンジン (得意/不得意の mm 実効化、
+  // RUSH継続の復活、日次化) では基礎確率自体が下がっている。SU条件付き表はこの値から
+  // 実行時に再導出される (suSamplingTables)。加重平均の保存則は導出式が保証する。
+  engineGoldPlusRate: { talk: 0.150, song: 0.130 },
   suSampling: {
     // yokoku レベルとの軟らかい整合 (レポート §9-1 の逆算ルールの緩和版)
     bumpProbWhenGoldYokoku: 0.3,    // 金予告で SU3 未満なら 30% で SU3 に寄せる (0.5だとSU3出現が目標8%→15%に膨らむため調整)
@@ -99,16 +107,20 @@ window.YOKOKU_CONFIG = {
   cutinSampling: { whenGoldPlus: 0.0364, whenNot: 0.0025, redTelopWhenGoldPlus: 0.176, redTelopWhenNot: 0.01 },
   // 激アツ柄: goldPlus 条件付き出現率 (出現0.3%・信頼度95%から導出)
   gekiatsuSampling: { whenGoldPlus: 0.0102, whenNot: 0.00021 },
-  // 保留変化の実装パラメータ: 月初に active を抽選 (色つき出現の合計 ≒ 16.7%/月)
-  // 色はスピン後の見込み帯 (最終ボーダー更新前) で決める
+  // 保留変化の実装パラメータ: 日次に active を抽選 (色つき出現の合計が設計表
+  // 16.7%/月 に近づくよう activeRate を調整。旧 0.21 では実測 43%/月 と過剰だった)
+  // 色はスピン伸びからの投影ptによる見込み帯で決める。投影にはノイズ (σ5pt) を
+  // 混ぜ、見込みと最終結果の相関を弱める (旧実装は相関が強すぎて信頼度が
+  // 緑27%/赤81%/金98% と設計表 15/45/80 から大きく上方にずれていた)。
   holdChangeImpl: {
-    activeRatePerMonth: 0.21,
+    activeRatePerMonth: 0.08,
+    projNoiseSd: 5,
     // outlook (+2/+1/0/-1) ごとの色サンプリング
     byOutlook: {
-      '2':  { gold: 0.66, rainbow: 0.12, red: 0.22 },
-      '1':  { red: 0.55, gold: 0.10, green: 0.35 },
-      '0':  { green: 0.78, red: 0.12, none: 0.10 },
-      '-1': { green: 0.38, none: 0.62 }
+      '2':  { gold: 0.50, rainbow: 0.08, red: 0.30, green: 0.12 },
+      '1':  { red: 0.38, gold: 0.07, green: 0.38, none: 0.17 },
+      '0':  { green: 0.60, red: 0.12, none: 0.28 },
+      '-1': { green: 0.42, red: 0.03, none: 0.55 }
     },
     // 色決定後に一段下げるノイズ (見込み帯と最終結果の相関を弱め、信頼度を目標帯へ寄せる)
     noiseDowngrade: 0.30,

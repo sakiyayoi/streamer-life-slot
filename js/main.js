@@ -3,7 +3,7 @@
  * v4 構造変更: 1タップ=1ヶ月×12 → 1タップ=1日×90 (3ヶ月)。
  *   スターメーターは実在仕様どおり日次ゲージ (毎日リセット、夜にボーダー判定で星±)。
  *   配置は 日次/週次 (土曜=試合) /月次 (方針選択) の3層 (day-config.js)。
- *   較正: tools/simulate-v4.mjs (S到達率 実況0.25%/歌0.22%)。
+ *   較正: tools/simulate-v4.mjs (実物ロジック移植。S到達率 実況0.23%/歌0.23%)。
  * v4 追加: UI再設計 (HUD/ステージ/能力カード/コメント専用枠/固定アクション),
  *   作画アセット (生成画像: KV/キャラ表情4種/背景2種/顔アイコン/ギフト),
  *   音 (BGMシンセループ2系統 + SE一式 + ミュート。audio.js),
@@ -54,6 +54,8 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fmt=n=>Math.round(n).toLocaleString('ja-JP');
 function gradeOf(v){ v=Math.round(v); return v>=90?'S':v>=80?'A':v>=70?'B':v>=60?'C':v>=50?'D':v>=40?'E':v>=20?'F':'G';}
 function gradeColor(v){ v=Math.round(v); return v>=90?'#ffc93c':v>=70?'#4dd8e6':v>=50?'#f5f2ea':'#b9aec4';}
+// 能力バーの表示割合: /100固定だと序盤ずっと欠片になるため sqrt スケール (100→満タン, 25→半分, 最低4%)
+function barFrac(v){ return clamp(Math.sqrt(Math.max(0,v))/10, 0.04, 1); }
 const css=c=>'#'+c.toString(16).padStart(6,'0');
 function vib(pattern){ if(pattern && navigator.vibrate){ try{ navigator.vibrate(pattern); }catch(e){} } }
 function yokokuLevel(best){
@@ -117,7 +119,7 @@ cls:0, stars:0, dayPoints:0, starHistory:[], starTrail:[], borders:null,
 holdColor:null, finished:false, finalScore:null, finalClass:null, finalRank:null,
 lastRank: COHORT,
 // ---- v4 日次構造 ----
-policies:[null,null,null], policy:null,
+policies:[null,null,null], policy:null, monthTrack:null,
 matchCount:0, stageCount:0, usedVenues:[],
 agency: null, forkShown: false,
 roleShift: 0, betrayalPlan: null, betrayalLastDay: false,
@@ -208,6 +210,7 @@ const s=loadRunSave();
 if(!s || s.finished || s.day>=TOTAL_DAYS || !TYPES[s.typeKey]) return false;
 G=s; G.milestonesHit=new Set(s.milestonesHit||[]);
 G.policy = G.policies[monthIdxOf(G.day)] || null;
+this.setChromeVisible(true);
 this.refreshAbilities(); this.refreshHeader(); this.setChara('normal'); this.setStageBg('room');
 this.pushComment(null,'▶ セーブから復帰（'+(G.day+1)+'日目の朝）','#4dd8e6');
 if(G.day%DAY.daysPerMonth===0 && !G.policy) this.showPolicy();
@@ -276,6 +279,12 @@ u.chara = this.textures.exists('chara-normal')? this.add.image(606,452,'chara-no
 if(u.chara){ const s=492/u.chara.height; u.chara.setScale(s); }
 u.charaFallback = this.add.graphics().setDepth(4);
 if(!u.chara) this.drawCharaFallback('normal');
+if(u.chara){ // 黒背景の矩形の左端の垂直な切り口を、斜めカットで意図のある形にする
+const cmask=this.make.graphics({x:0,y:0},false);
+cmask.fillStyle(0xffffff,1);
+cmask.fillPoints([{x:548,y:196},{x:780,y:196},{x:780,y:692},{x:468,y:692}],true);
+u.chara.setMask(cmask.createGeometryMask());
+}
 u.stageFrame = this.add.graphics().setDepth(8);
 this.drawSlash(u.stageFrame,8,196,764,496,24,null,5,SPEC.COLOR_PAPER);
 u.frameG = this.add.graphics().setDepth(9); // 予告枠フラッシュ (ステージ枠)
@@ -285,7 +294,7 @@ u.status2 = this.txt(30,254,'',24,'#cfc4d8').setDepth(7);
 u.decorStar = this.add.image(64,640,'star').setDisplaySize(46,46).setTint(SPEC.COLOR_MAIN).setDepth(5).setAlpha(0.85);
 this.tweens.add({targets:u.decorStar,rotation:Math.PI*2,duration:30000,repeat:-1,ease:'Linear'});
 // ===== HUD (8..196) =====
-const hg=this.add.graphics().setDepth(10);
+const hg=this.add.graphics().setDepth(10); u.hudG=hg;
 hg.fillStyle(0x000000,0.45); hg.fillPoints(this.slashPts(18,16,748,184,26),true);
 this.drawSlash(hg,10,8,748,184,26,0x14101d,3,SPEC.COLOR_PAPER);
 u.dayTxt = this.txt(30,20,'',40,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(11);
@@ -307,14 +316,14 @@ u.muteG.setInteractive(new Phaser.Geom.Polygon(this.slashPts(648,20,104,52,12)),
 u.muteG.on('pointerdown',()=>{ Snd.ensure(); const m=window.AUDIO.toggleMute(); u.muteLbl.setText(m?'音 OFF':'音 ON'); if(!m) Snd.press(); });
 if(window.AUDIO.isMuted()) u.muteLbl.setText('音 OFF');
 // ===== 能力パネル (692..1172) =====
-const pg=this.add.graphics().setDepth(10);
+const pg=this.add.graphics().setDepth(10); u.panelG=pg;
 pg.fillStyle(SPEC.COLOR_MAIN,0.9); pg.fillPoints(this.slashPts(26,702,748,478,30),true);
 this.drawSlash(pg,16,692,748,478,30,0x17101f,4,SPEC.COLOR_PAPER);
 u.abilLabel = this.txt(44,704,'ABILITY',22,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(11);
 u.totalTxt = this.txt(736,700,'',32,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(1,0).setDepth(11);
 u.rows=[];
 // ===== コメント専用枠 (1172..1464): 文字は必ずこの無地面の上に置く =====
-const cg=this.add.graphics().setDepth(10);
+const cg=this.add.graphics().setDepth(10); u.commentG=cg;
 cg.fillStyle(0x000000,0.5); cg.fillPoints(this.slashPts(26,1182,748,290,24),true);
 this.drawSlash(cg,16,1172,748,290,24,0x120d18,4,SPEC.COLOR_PAPER);
 u.commentHead = this.txt(38,1182,'COMMENTS',21,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(11);
@@ -347,6 +356,21 @@ setFixedVisible(v){
 const u=this.ui;
 [u.titleBtn,u.ffBtnG,u.ffLbl].forEach(o=>{ if(o) o.setVisible(v); });
 if(u.ffZone){ if(v) u.ffZone.setInteractive(); else u.ffZone.disableInteractive(); }
+}
+// タイトルではステージのクローム (HUD・枠・コメント・能力行) を丸ごと出さない
+setChromeVisible(v){ const u=this.ui;
+[u.hudG,u.panelG,u.commentG,u.commentHead,u.reelsG,u.danmakuLayer,u.status,u.status2,u.abilLabel,u.totalTxt,u.meterFrame,u.starImg,u.starTxt,u.meterTxt,u.meterBar,u.dayTxt,u.daySub,u.classTxt,u.holdStar,u.meterLabel,u.meterBarBg,u.meterTicks,u.bandLbl].forEach(o=>{ if(o) o.setVisible(v); });
+u.rows.forEach(r=>r.setVisible(v));
+if(u.chara) u.chara.setVisible(v); if(u.charaFallback) u.charaFallback.setVisible(v);
+if(!v){ u.statusChip.clear(); u.commentRows.forEach(r=>{ r.icon.setVisible(false); r.t.setVisible(false); }); }
+else u.commentRows.forEach(r=>{ r.t.setVisible(true); });
+}
+// サブ画面 (割り振り/方針/分かれ道) の間だけ、見出しと競合するステージ要素を退避する
+hideStageChrome(){ const u=this.ui;
+[u.status,u.status2].forEach(o=>o.setVisible(false)); u.statusChip.clear();
+u.commentG.setVisible(false); u.commentHead.setVisible(false);
+u.commentRows.forEach(r=>{ r.icon.setVisible(false); r.t.setVisible(false); });
+if(u.chara) u.chara.setVisible(false); if(u.charaFallback) u.charaFallback.setVisible(false);
 }
 fixedButton(x,y,w,h,label,size,onTap){
 const cont=this.add.container(x,y).setDepth(21);
@@ -416,7 +440,9 @@ if(c.faceKey && this.textures.exists(c.faceKey)){ r.icon.setTexture(c.faceKey); 
 else r.icon.setVisible(false);
 r.t.setFontSize(32); r.t.setText(c.text); r.t.setColor(c.color);
 r.t.setX(c.faceKey? 92: 40);
-this.fitText(r.t, W-70-r.t.x, 24);
+const maxCW=W-70-r.t.x;
+this.fitText(r.t, maxCW, 24);
+if(r.t.width>maxCW){ let str=c.text; while(str.length>4 && r.t.width>maxCW){ str=str.slice(0,-1); r.t.setText(str+'…'); } }
 });
 }
 refreshHeader(){
@@ -438,7 +464,7 @@ if(!G) return;
 const u=this.ui, cls=SC0.classes[G.cls];
 u.classTxt.setText(cls.name);
 u.classTxt.setColor(cls.id==='D'?'#8f86a3': cls.id==='S'?'#ffc93c':'#f5f2ea');
-u.starTxt.setText('★×'+G.stars);
+u.starTxt.setText('×'+G.stars);
 const b=G.borders||{b1:SC0.bordersByType[G.typeKey][0],b2:SC0.bordersByType[G.typeKey][1],b3:SC0.bordersByType[G.typeKey][2]};
 const out=starOutlook(G.dayPoints,b), mm=meterMax();
 u.meterBar.width=Math.max(4,288*clamp(G.dayPoints/mm,0,1));
@@ -449,7 +475,7 @@ if(hc){ u.holdStar.setTint(hc.color); u.holdStar.setAlpha(1); } else { u.holdSta
 const nextB = G.dayPoints<b.b1? b.b1 : G.dayPoints<b.b2? b.b2 : G.dayPoints<b.b3? b.b3 : null;
 u.bandLbl.setFontSize(22);
 u.bandLbl.setText(G.dayPoints+'pt ・ 星'+(out>=0?'+':'')+out+'見込み'+(nextB? ' ・ あと'+(nextB-G.dayPoints)+'pt':' ・ 確定圏'));
-this.fitText(u.bandLbl, 308, 16);
+this.fitText(u.bandLbl, 292, 16);
 }
 drawMeterTicks(b){
 const u=this.ui, mm=G?meterMax():40;
@@ -478,8 +504,9 @@ chip.lineStyle(2,0x3a2f4d,1); chip.strokeRoundedRect(40,y+8,54,54,10);
 const ic=this.add.image(67,y+35,'icon-'+icons[i]).setDisplaySize(38,38).setTint(specMul(i)>1? SPEC.COLOR_GOLD:0xf5f2ea);
 const tags=[]; if(i===G.strong)tags.push('◎'); if(i===G.weak)tags.push('△'); if(specMul(i)>1)tags.push('特');
 const nm=this.txt(104,y+16,name+(tags.length?' '+tags.join(''):''),31,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
-const barBg=this.add.rectangle(300,y+26,164,20,0x0d0d12).setOrigin(0,0.5);
-const bar=this.add.rectangle(300,y+26,Math.max(3,164*clamp(v/100,0,1)),20, disp>=70?0x4dd8e6: SPEC.COLOR_MAIN).setOrigin(0,0.5);
+this.fitText(nm,204,24);
+const barBg=this.add.rectangle(316,y+26,148,20,0x0d0d12).setOrigin(0,0.5);
+const bar=this.add.rectangle(316,y+26,Math.max(3,148*barFrac(v)),20, disp>=70?0x4dd8e6: SPEC.COLOR_MAIN).setOrigin(0,0.5);
 const val=this.txt(478,y+2,String(disp),46,SPEC.COLOR_PAPER_CSS,{fontFamily:"'Courier New',monospace",fontStyle:'bold'});
 const gr=this.txt(592,y+6,gradeOf(v),42,gradeColor(v),{fontStyle:'bold'});
 const reelG=this.add.graphics(); this.drawSlash(reelG,640,y+9,116,52,12,0x0d0d12,2,0x3a2f4d);
@@ -508,7 +535,9 @@ const g=this.add.graphics(); const pts=this.drawSlash(g,-w/2,-h/2,w,h,22, opts.d
 const lines=label.split('\n');
 const t=this.txt(0, lines.length>1? -30: -26, lines[0], opts.fontSize||42, opts.textColor||SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
 cont.add([sh,g,t]);
-if(lines.length>1){ const t2=this.txt(0,24,lines[1],opts.subSize||27,opts.textColor||SPEC.COLOR_PAPER_CSS).setOrigin(0.5,0); cont.add(t2); }
+{ let fs=opts.fontSize||42; while(t.width>w-24 && fs>20){ fs-=2; t.setFontSize(fs); } }
+if(lines.length>1){ const t2=this.txt(0,24,lines[1],opts.subSize||27,opts.textColor||SPEC.COLOR_PAPER_CSS).setOrigin(0.5,0); cont.add(t2);
+let fs2=opts.subSize||27; while(t2.width>w-24 && fs2>18){ fs2-=2; t2.setFontSize(fs2); } }
 if(!opts.disabled){
 g.setInteractive(new Phaser.Geom.Polygon(pts), Phaser.Geom.Polygon.Contains);
 g.on('pointerdown',()=>{ Snd.ensure(); Snd.press();
@@ -520,7 +549,7 @@ if(opts.onTap) opts.onTap();
 this.ui.area.add(cont);
 return cont;
 }
-mainButton(label,opts={}){ this.setFixedVisible(true); return this.button(W/2,1572,540,132,label,Object.assign({fontSize:46},opts)); }
+mainButton(label,opts={}){ this.setFixedVisible(true); return this.button(W/2,1572,460,132,label,Object.assign({fontSize:46},opts)); }
 choiceButtons(items){ // items: [{label, sub, color, textColor, onTap}] 2〜3個を固定位置に
 this.setFixedVisible(false); // 横並び選択肢と固定サイドボタンの重なりを避ける
 const n=items.length, w= n===2? 352: 240, gap=(W-80-n*w)/(n-1||1);
@@ -569,6 +598,7 @@ this.time.delayedCall(VISUAL.intensity.edgeFlash.blinkMs*(blinks||2)*2+40,()=>{ 
 showTitle(){
 if(this.cleanupEvent) this.cleanupEvent();
 this.busy=false; this.clearArea();
+this.setChromeVisible(false);
 const u=this.ui;
 const cont=this.add.container(0,0); u.area.add(cont);
 const dim=this.add.rectangle(W/2,900,W,1420,0x000000).setAlpha(0.42); cont.add(dim);
@@ -584,10 +614,11 @@ const nb=this.button(W/2,1460,400,84,'はじめから',{color:0x2a2140,fontSize:
 } else {
 this.mainButton('はじめる',{onTap:()=>{ this.wipe(()=>this.showAlloc(null)); }});
 }
-if(loadInherit()>0){ const it=this.txt(W/2,1330,'継承ポイント '+loadInherit()+'pt 保有中（才能に+'+loadInherit()+'点）',26,'#ffc93c').setOrigin(0.5,0); cont.add(it); }
+if(loadInherit()>0){ const it=this.txt(W/2,1330,'継承ポイント '+loadInherit()+'pt 保有中（才能に+'+loadInherit()+'点）',26,SPEC.COLOR_MAIN_CSS).setOrigin(0.5,0); cont.add(it); }
 }
 showAlloc(typeKey, alloc){
 this.busy=false; this.clearArea();
+this.hideStageChrome();
 const u=this.ui;
 const pool=allocPool();
 let initAlloc=typeKey? (alloc||randomAlloc(TYPES[typeKey].abilities.length,pool)) : null;
@@ -596,6 +627,7 @@ this.clearArea();
 const usedPts = al? al.reduce((a,b)=>a+b,0): 0;
 const head=this.txt(44,216,'才能割り振り',56,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
 const sub=this.txt(44,282,'TYPE SELECT — タイプと才能を決める（残り '+Math.max(0,pool-usedPts)+' 点）',26,'#cfc4d8'); sub.setName('allocSub'); u.area.add(sub);
+const mnote=this.txt(44,322,'試合（土曜）の主能力は週替わり ― 全能力が順に試される',25,SPEC.COLOR_MAIN_CSS); u.area.add(mnote);
 ['talk','song'].forEach((k,i)=>{
 const y=356+i*86, sel=(tk===k);
 const g=this.add.graphics(); this.drawSlash(g,44,y,692,74,16, sel?SPEC.COLOR_MAIN:0x2a2140, 3, SPEC.COLOR_PAPER);
@@ -620,14 +652,14 @@ this.longPress(minus,()=>{ if(al[i]>0){ al[i]--; draw(tk,al); } })].forEach(ev=>
 minus.setDepth(25); plus.setDepth(25);
 });
 const remain=pool-al.reduce((a,b)=>a+b,0);
-if(remain>0){ const w=this.txt(W/2,556+names.length*128+6,'あと '+remain+' 点 割り振ってください',28,'#ffc93c').setOrigin(0.5,0); u.area.add(w);
+if(remain>0){ const w=this.txt(W/2,556+names.length*128+6,'あと '+remain+' 点 割り振ってください',28,SPEC.COLOR_MAIN_CSS).setOrigin(0.5,0); u.area.add(w);
 if(Date.now()-(this._allocBlinkT||0)>600){ this._allocBlinkT=Date.now(); }
 this.mainButton('割り振り中…',{disabled:true});
 } else {
 this.mainButton('この才能で始める',{onTap:()=>{ this.wipe(()=>this.startLife(tk,al)); }});
 }
-const reroll=this.button(W/2,1468,320,76,'おまかせ再抽選',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, randomAlloc(names.length,pool)); }});
-const reset=this.button(W/2,1378,320,76,'リセット',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, Array(names.length).fill(0)); }});
+const reroll=this.button(W/2,1418,320,76,'おまかせ再抽選',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, randomAlloc(names.length,pool)); }});
+const reset=this.button(W/2,1330,320,76,'リセット',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, Array(names.length).fill(0)); }});
 };
 draw(typeKey||null, initAlloc);
 }
@@ -644,19 +676,33 @@ return { remove:clear };
 }
 showPolicy(){
 this.busy=false; this.clearArea();
+this.hideStageChrome();
 const u=this.ui, mi=monthIdxOf(G.day);
 const head=this.txt(44,216,(mi+1)+'ヶ月目の方針',54,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
 const sub=this.txt(44,282,'MONTHLY POLICY — 効果はこの月だけ。数値で選ぶ',27,'#cfc4d8'); u.area.add(sub);
-const stats=this.txt(44,326,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / フォロワー '+fmt(G.followers)+'人',28,'#ffc93c'); u.area.add(stats);
+const stats=this.txt(44,326,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / フォロワー '+fmt(G.followers)+'人',28,'#f5f2ea'); u.area.add(stats);
+// 前月の方針の成果レポート (1行)。方針の効果を実測で返す
+if(mi>0 && G.monthTrack){
+const tr=G.monthTrack;
+let rep='';
+if(tr.policyId==='genre') rep=tr.policyName+'の成果: 対象能力の伸び合計 +'+Math.round(tr.genreGain)+'（通常比+8%）';
+else if(tr.policyId==='regulars') rep=tr.policyName+'の成果: メーター追加 +'+tr.meterBonus+'pt ／ 裏切り被害 '+tr.betrayalLoss+'人';
+else if(tr.policyId==='buzz') rep=tr.policyName+'の成果: 切り抜きバズ +'+(tr.smallBuzzPt||0)+'pt ／ 大バズ '+tr.buzzDays+'回（+'+tr.buzzBonusPt+'pt）';
+else if(tr.policyId==='steady') rep=tr.policyName+'の成果: 星マイナス回避 '+tr.starGuarded+'回 ／ 伸びは通常どおりで推移';
+if(rep){ const rt=this.txt(44,362,rep,26,'#4dd8e6'); u.area.add(rt); }
+}
 DAY.policies.forEach((p,i)=>{
-const y=384+i*248;
+const y=404+i*244;
 const g=this.add.graphics(); this.drawSlash(g,44,y,692,224,22,0x17101f,3,SPEC.COLOR_PAPER); u.area.add(g);
 const t=this.txt(74,y+18,p.names[G.typeKey],40,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(t);
-const eff=this.txt(74,y+78,p.effectText(G.typeKey),29,'#cfc4d8',{wordWrap:{width:640},lineSpacing:8}); u.area.add(eff);
-const tap=this.txt(74,y+176,'タップで選択',24,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); u.area.add(tap);
+const eff=this.txt(74,y+78,p.effectText(G.typeKey),27,'#cfc4d8',{wordWrap:{width:640},lineSpacing:5}); u.area.add(eff);
+const tap=this.txt(74,y+190,'タップで選択',24,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); u.area.add(tap);
 g.setInteractive(new Phaser.Geom.Polygon(this.slashPts(44,y,692,224,22)), Phaser.Geom.Polygon.Contains);
 g.on('pointerdown',()=>{ Snd.ensure(); Snd.press();
-G.policies[mi]=p; G.policy=p; saveRun();
+G.policies[mi]=p; G.policy=p;
+// 月次方針の成果トラッキング (翌月の方針画面で1行レポートを出すため)
+G.monthTrack={ policyId:p.id, policyName:p.names[G.typeKey], genreGain:0, meterBonus:0, buzzDays:0, buzzBonusPt:0, starGuarded:0, betrayalLoss:0 };
+saveRun();
 this.log((mi+1)+'ヶ月目の方針: '+p.names[G.typeKey],'#4dd8e6');
 this.dayStart(true);
 });
@@ -666,6 +712,7 @@ startLife(typeKey, alloc){
 G=newLife((G?G.lifeNo:0)+1, typeKey, alloc);
 G.borders=rollBorders();
 this.comments=[];
+this.setChromeVisible(true);
 this.ui.status.setVisible(true); this.ui.status2.setVisible(true);
 this.ui.commentHead.setVisible(true); this.ui.abilLabel.setVisible(true); this.ui.totalTxt.setVisible(true);
 this.refreshAbilities(); this.refreshHeader(); this.setChara('normal'); this.setStageBg('room');
@@ -676,12 +723,17 @@ this.showPolicy();
 // ---------- 日次フロー ----------
 dayStart(restored){
 if(G.day>=TOTAL_DAYS){ this.terminal(); return; }
-G.dayPoints=0; G.rush=false; G.boostNext=false;
+G.dayPoints=0;
+// RUSH継続とミルストーンブーストはここで消さない (消すと夜の継続判定60%と
+// checkMilestones の boostNext が翌日のスピンに届かない死にコードになる)。
+// rush は settleDay の継続判定、boostNext は spin の重み適用で消費される。
 G.betrayalLastDay=false;
 if(!G.borders) G.borders=rollBorders();
 const mi=monthIdxOf(G.day);
 if(G.day%DAY.daysPerMonth===0 && !G.policies[mi]){ G.policy=null; this.refreshHeader(); saveRun(); this.showPolicy(); return; }
 G.policy=G.policies[mi];
+this.ui.commentG.setVisible(true); this.ui.commentHead.setVisible(true);
+this.ui.commentRows.forEach(r=>{ r.t.setVisible(true); });
 this.refreshHeader(); this.refreshAbilities(); this.setChara('normal'); this.setStageBg('room');
 saveRun();
 const kind=dayKind(G.day);
@@ -690,8 +742,8 @@ this.clearArea();
 const dow=dowOf(G.day);
 let label='スピン（'+(G.day+1)+'日目）';
 let sub='';
-if(kind==='giftbattle'){ label='試合の日：スピン'; sub='土曜はギフトバトル'; }
-else if(kind==='ranking'){ label='試合の日：スピン'; sub='土曜はランキング戦'; }
+if(kind==='giftbattle'){ label='試合の日：スピン'; sub='土曜はギフトバトル ・ 試される能力: '+TYPES[G.typeKey].abilities[Math.floor(G.matchCount/2)%G.vals.length]; }
+else if(kind==='ranking'){ label='試合の日：スピン'; sub='土曜はランキング戦 ・ 試される能力: '+TYPES[G.typeKey].abilities[Math.floor(G.matchCount/2)%G.vals.length]; }
 else if(kind==='stageA'||kind==='stageC'){ label='舞台の日：スピン'; sub='スピンの後に舞台イベント'; }
 if(dow===0 && G.day>0) sub=(sub? sub+' ・ ':'')+'新しい週';
 this.mainButton(sub? label+'\n'+sub : label,{fontSize:40, subSize:24, onTap:()=>this.spin()});
@@ -699,10 +751,11 @@ this.mainButton(sub? label+'\n'+sub : label,{fontSize:40, subSize:24, onTap:()=>
 showFork(){
 G.forkShown=true;
 this.clearArea(); this.busy=false;
+this.hideStageChrome();
 const u=this.ui;
 const head=this.txt(44,216,'45日目 ― 分かれ道',52,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
 const sub=this.txt(44,282,'FORK — 中間審査も兼ねる。今の実力で事務所の目に留まるか',27,'#cfc4d8'); u.area.add(sub);
-const mid=this.txt(44,336,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / 順位 '+fmt(currentRank())+'位',29,'#ffc93c'); u.area.add(mid);
+const mid=this.txt(44,336,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / 順位 '+fmt(currentRank())+'位',29,'#f5f2ea'); u.area.add(mid);
 const cards=[
 {title:'事務所に所属する', body:'舞台の成功率が上がり、伸び ×1.20。\n審査あり: 実力が足りないと\n舞台の報酬が下がる。', key:'agency'},
 {title:'個人勢で続ける', body:'伸びはそのまま。裏切りの痛みが\n半分になり、大バズの取り分は\n全部自分のもの。', key:'solo'}];
@@ -729,17 +782,18 @@ const t=TYPE_P.indexOf(G.gtype), rate=RUSH_IN[clamp(Math.round((G.day+1)/7.5)-1,
 if(Math.random()<rate){ G.rush=true; G.rushDays++;
 this.showWord('バズ期RUSH',{size:110,color:'#ffe14a',holdMs:SPEC.T.RUSH_WORD.inMs-300});
 Snd.rushIn(); this.stageFlicker(true);
-this.log('バズ期RUSH突入！（金・虹が出やすく／継続率60%）','#ffc93c');
+this.log('バズ期RUSH突入！（金・虹が出やすく／継続率60%）');
 }
 }
 if(window.BGM) BGM.setMode(G.rush? 'battle':'normal');
 const n=G.vals.length, mi=monthIdxOf(G.day);
-const mm = STAGE[clamp(Math.round((G.day+1)/7.5)-1,0,11)] * TAL_M[G.talent] * (G.rush?1.6:1) * (G.agency? CONTENT.fork.agencyMul:1)
+const mmBase = STAGE[clamp(Math.round((G.day+1)/7.5)-1,0,11)] * TAL_M[G.talent] * (G.rush?1.6:1) * (G.agency? CONTENT.fork.agencyMul:1)
 * ((G.policy && G.policy.id==='steady')? DAY.policies[3].growthMul : 1);
 const tiers=[], gains=[];
 for(let i=0;i<n;i++){
+// 得意/不得意は mm への倍率で効かせる (重み全体への定数倍は正規化で相殺され不発になる)
+const mm = mmBase * (i===G.strong? 1.25 : i===G.weak? 0.80 : 1);
 let w=BASE.map((b,k)=>b*Math.pow(mm,k));
-if(i===G.strong) w=w.map(x=>x*1.5); if(i===G.weak) w=w.map(x=>x*0.6);
 if(G.boostNext) w=w.map((x,k)=>x*(1+0.35*k));
 let tier=pickW(w);
 let genreMul=1;
@@ -748,6 +802,10 @@ const gain=(LO[tier]+Math.random()*(HI[tier]-LO[tier]))*(1+0.10*G.alloc[i])*spec
 tiers.push(tier); gains.push(gain);
 }
 G.boostNext=false;
+if(G.monthTrack && G.policy && G.policy.id==='genre'){
+G.policy.genreAbil[G.typeKey].forEach(ai=>{ G.monthTrack.genreGain+=gains[ai]; });
+}
+
 const best=Math.max(...tiers);
 let revivePending=false, freezePending=false;
 const dayScale=1/7.5;
@@ -771,12 +829,22 @@ spinVisual(sd){
 const u=this.ui, tiers=sd.tiers, gains=sd.gains;
 const n=tiers.length;
 // 保留変化 (星アイコンの色変化): 見込み段階ごとの色分布で決まる (YC.holdChangeImpl)
+// 見込みはスピン時点の dayPoints (=0) でなく、その日のスピン伸びからの投影ptで判定する
+// (dayPoints を読むと outlook が常に -1 になり緑/無ししか出ない)
 if(Math.random() < YC.holdChangeImpl.activeRatePerMonth/7.5){
-const out = starOutlook(G.dayPoints, G.borders);
+const projPts = Math.round(sd.gains.reduce((a,b)=>a+b,0)*DAY.ptMul + gauss()*YC.holdChangeImpl.projNoiseSd);
+const out = starOutlook(projPts, G.borders);
 const dist = YC.holdChangeImpl.byOutlook[String(out)] || YC.holdChangeImpl.byOutlook['0'];
 const cmap = { green:3, red:4, gold:5, rainbow:6 };
 let u2=Math.random(), picked=null;
 for(const k of Object.keys(dist)){ u2-=dist[k]; if(u2<0){ picked=k; break; } }
+// 虹は b3 を rainbowMinMarginPt 以上 超えた見込みの時だけ候補に残す
+if(picked==='rainbow' && projPts < G.borders.b3 + YC.holdChangeImpl.rainbowMinMarginPt) picked='gold';
+// 色決定後の一段下げノイズ (見込みと最終結果の相関を弱め、信頼度を設計帯へ寄せる)
+if(picked && Math.random()<YC.holdChangeImpl.noiseDowngrade){
+const down={ rainbow:'gold', gold:'red', red:'green', green:'none' };
+picked = down[picked] || 'none';
+}
 if(picked && cmap[picked]!=null){ G.holdColor={ tier:cmap[picked], color:TIER_COLORS[cmap[picked]] }; this.refreshMeter(); }
 }
 let idx=0;
@@ -806,7 +874,7 @@ const t0=Date.now(), dur=220;
 const ev=this.time.addEvent({delay:30,loop:true,callback:()=>{
 const k=clamp((Date.now()-t0)/dur,0,1), v=from+(G.vals[i]-from)*k;
 row.valTxt.setText(String(Math.round(v)));
-row.bar.width=Math.max(3,164*clamp(v/100,0,1));
+row.bar.width=Math.max(3,148*barFrac(v));
 if(k>=1){ ev.remove(); row.valTxt.setText(String(Math.round(G.vals[i]))); row.grTxt.setText(gradeOf(G.vals[i])); row.grTxt.setColor(gradeColor(G.vals[i])); }
 }});
 if(gain>=2){ row.iconImg.setTint(SPEC.COLOR_GOLD); this.time.delayedCall(600,()=>row.iconImg.setTint(specMul(i)>1?SPEC.COLOR_GOLD:0xf5f2ea)); }
@@ -993,8 +1061,15 @@ this.time.delayedCall(R.displayMs-1300,()=>this.afterReels(sd,true));
 afterReels(sd, legendary){
 if(this.stageFlicker && !G.rush) this.stageFlicker(false);
 let pts=Math.round(sd.gains.reduce((a,b)=>a+b,0)*DAY.ptMul);
-if(Math.random()<DAY.giftInterruptRate){ pts+=DAY.giftInterruptPt; Snd.gift(2); this.log('応援ギフトが届いた +'+DAY.giftInterruptPt+'pt','#ffc93c'); }
-if(G.policy && G.policy.id==='regulars') pts=Math.round(pts*DAY.policies[1].meterMul);
+if(Math.random()<DAY.giftInterruptRate){ pts+=DAY.giftInterruptPt; Snd.gift(2); this.log('応援ギフトが届いた +'+DAY.giftInterruptPt+'pt'); }
+// バズ狙いの日次レバー: 切り抜きバズ (小) でメーターが跳ねる日がある
+if(G.policy && G.policy.id==='buzz' && Math.random()<DAY.policies[2].smallBuzzRate){
+pts+=DAY.policies[2].smallBuzzPt;
+if(G.monthTrack) G.monthTrack.smallBuzzPt=(G.monthTrack.smallBuzzPt||0)+DAY.policies[2].smallBuzzPt;
+this.log('切り抜きが伸びている +'+DAY.policies[2].smallBuzzPt+'pt',SPEC.COLOR_MAIN_CSS);
+}
+if(G.policy && G.policy.id==='regulars'){ const before=pts; pts=Math.round(pts*DAY.policies[1].meterMul);
+if(G.monthTrack) G.monthTrack.meterBonus+=pts-before; }
 G.dayPoints+=pts;
 this.refreshMeter();
 if(sd.best>=4) this.setChara(sd.best>=6?'buzz':'joy');
@@ -1027,7 +1102,8 @@ this.animateMeterTicks(from,to,300,()=>{
 G.borders=to;
 let delta=starOutlook(G.dayPoints,to);
 if(delta<0 && G.policy && G.policy.id==='steady' && Math.random()<DAY.policies[3].starGuardRate){
-delta=0; this.log('地盤固めが効いた ― 星は減らなかった','#4dd8e6');
+delta=0; if(G.monthTrack) G.monthTrack.starGuarded++;
+this.log('地盤固めが効いた ― 星は減らなかった','#4dd8e6');
 }
 G.stars=Math.max(0,G.stars+delta);
 G.starHistory.push(delta); G.starTrail.push(G.stars);
@@ -1036,7 +1112,7 @@ if(delta>0) Snd.starPlus(); else if(delta<0) Snd.starMinus();
 this.refreshMeter();
 const endDay=()=>{
 if(G.rush){
-if(Math.random()<0.6){ this.log('バズ期RUSH継続！（継続率60%）','#ffc93c'); }
+if(Math.random()<0.6){ this.log('バズ期RUSH継続！（継続率60%）'); }
 else { G.rush=false; this.stageFlicker(false); if(window.BGM) BGM.setMode('normal'); this.log('バズ期RUSH終了'); }
 }
 G.day++;
@@ -1054,7 +1130,7 @@ classFx(up,done){
 const cls=SC0.classes[G.cls];
 if(up){
 Snd.fanfare();
-this.showWord(cls.short+'クラス昇格！',{size:104,color:'#ffc93c',holdMs:700});
+this.showWord(cls.short+'クラス昇格！',{size:104,color: cls.id==='S'? '#ffc93c':SPEC.COLOR_MAIN_CSS,holdMs:700});
 const pt=this.add.tileSprite(W/2,444,W,496,'pattern').setAlpha(0).setDepth(6); this.ui.fx.add(pt);
 this.tweens.add({targets:pt,alpha:0.7,duration:200});
 this.burst(W/2,444,60,GOLDS,1.2);
@@ -1083,6 +1159,7 @@ if(G.policy && G.policy.id==='regulars') lossRate*=DAY.policies[1].betrayalMul;
 if(!G.agency) lossRate*=CONTENT.fork.soloBetrayalMul;
 const loss=Math.floor(G.followers*lossRate);
 G.followers=Math.max(1,G.followers-loss);
+if(G.monthTrack) G.monthTrack.betrayalLoss+=loss;
 Snd.bad(); this.setChara('sad');
 this.log('裏切り発生（'+(happened==='mid'?'大':'小')+'）: フォロワー -'+fmt(loss)+'人'+(foreshadow?'（予兆どおり）':''),'#ff3b52');
 if(Math.random()<0.7) this.pushComment('face-fan', CONTENT.defenseWords[rnd(0,CONTENT.defenseWords.length-1)], '#4dd8e6');
@@ -1094,7 +1171,10 @@ const gainRate=B.buzzGain[0]+Math.random()*(B.buzzGain[1]-B.buzzGain[0]);
 const gain=Math.floor(G.followers*gainRate)+10;
 G.followers+=gain; G.venueBonus+=Math.round(gain*0.3);
 Snd.rainbow(); this.setChara('buzz');
-this.log('大バズ！ フォロワー +'+fmt(gain)+'人','#ffc93c');
+this.log('大バズ！ フォロワー +'+fmt(gain)+'人',SPEC.COLOR_MAIN_CSS);
+// バズ狙いの星レバー: 大バズ発生日はメーターにも +buzzStarPt (方針に星への作用を持たせる)
+if(G.policy && G.policy.id==='buzz'){ const bp=DAY.policies[2].buzzStarPt; G.dayPoints+=bp; if(G.monthTrack){ G.monthTrack.buzzDays++; G.monthTrack.buzzBonusPt+=bp; }
+this.log('バズ狙い的中 ― メーター +'+bp+'pt',SPEC.COLOR_MAIN_CSS); }
 return;
 }
 if(Math.random()<B.foreshadowRate && !G.betrayalPlan){ G.betrayalPlan='foreshadow'; this.pushComment('face-fan', CONTENT.foreshadowLine, '#b9aec4'); }
@@ -1108,8 +1188,8 @@ if(G.followers>=m && !G.milestonesHit.has(m)){
 G.milestonesHit.add(m);
 G.boostNext=true;
 Snd.gold();
-this.log('フォロワー'+fmt(m)+'人突破！ 次の日ブースト','#ffc93c');
-this.pushComment('face-fan','フォロワー'+fmt(m)+'人おめでとう！','#ffc93c');
+this.log('フォロワー'+fmt(m)+'人突破！ 次の日ブースト');
+this.pushComment('face-fan','フォロワー'+fmt(m)+'人おめでとう！');
 }
 });
 const bestRival=Math.max(...G.rivals.map(r=>r.followers));
@@ -1157,13 +1237,14 @@ this.time.delayedCall(400,()=>this.bandWipeResult());
 }
 bandWipeResult(){
 const band=this.add.rectangle(-420,H/2,340,2600,SPEC.COLOR_MAIN).setRotation(-0.14).setDepth(70);
-const band2=this.add.rectangle(-560,H/2,180,2600,SPEC.COLOR_GOLD).setRotation(-0.14).setDepth(70);
+const band2=this.add.rectangle(-560,H/2,180,2600, G.finalClass===4? SPEC.COLOR_GOLD: SPEC.COLOR_PAPER).setRotation(-0.14).setDepth(70);
 this.tweens.add({targets:[band,band2],x:'+=1500',duration:380,ease:'Cubic.easeIn'});
 this.time.delayedCall(380,()=>{ this.showResult();
 this.tweens.add({targets:[band,band2],x:'+=1500',duration:380,ease:'Cubic.easeOut',onComplete:()=>{ band.destroy(); band2.destroy(); }}); });
 }
 showResult(){
 this.clearArea(); this.busy=false;
+this.setChromeVisible(false);
 this.stageFlicker(false);
 // 結果画面では能力行・コメント・ステータスを隠し、結果の面だけを見せる
 this.ui.rows.forEach(r=>r.setVisible(false));
@@ -1176,23 +1257,25 @@ const rainbowTop = G.finalClass===4 && G.finalRank<=SC0.rainbowRankWithin;
 if(rainbowTop){ this.setChara('buzz'); this.stageFlicker(true); }
 else this.setChara(G.finalClass>=2?'joy': G.finalClass===0?'sad':'normal');
 const cont=this.add.container(0,0); u.area.add(cont);
+{ const topG=this.add.graphics(); this.drawSlash(topG,32,200,716,204,18,0x120d18,3,SPEC.COLOR_PAPER); cont.add(topG); }
 const head=this.txt(44,214,'RESULT ― 90日間の記録',34,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); cont.add(head);
 const big=this.txt(44,252,cls.name+' 到達',96, rainbowTop?'#ffffff': (cls.id==='S'?'#ffc93c':'#f5f2ea'),{fontStyle:'bold'}); cont.add(big);
 const line=this.txt(44,368,'最終順位 '+fmt(G.finalRank)+'位 / 120,000人 ・ フォロワー '+fmt(G.followers)+'人 ・ 星 '+G.stars,31,'#f5f2ea'); cont.add(line);
 // ハイライト枠
 const hl=this.highlightLine();
 const hg=this.add.graphics(); this.drawSlash(hg,44,428,692,118,18,0x17101f,3, rainbowTop? SPEC.COLOR_GOLD: SPEC.COLOR_PAPER); cont.add(hg);
-const hlt=this.txt(66,452,'ハイライト\n'+hl,30,'#ffc93c',{wordWrap:{width:648},lineSpacing:6}); cont.add(hlt);
+const hlt=this.txt(66,452,'ハイライト\n'+hl,30, rainbowTop? '#ffc93c':'#f5f2ea',{wordWrap:{width:648},lineSpacing:6}); cont.add(hlt);
 // 星の推移グラフ枠
 const gg=this.add.graphics(); this.drawSlash(gg,44,570,692,240,18,0x120d18,3,SPEC.COLOR_PAPER); cont.add(gg);
 const gt=this.txt(66,584,'星の推移（90日）',26,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); cont.add(gt);
 const lineG=this.add.graphics(); cont.add(lineG);
 const trail=G.starTrail.length? G.starTrail: [G.stars];
 const maxS=Math.max(10,...trail);
-lineG.lineStyle(4,0xffc93c,1); lineG.beginPath();
+const graphCol= G.finalClass===4? 0xffc93c: SPEC.COLOR_MAIN;
+lineG.lineStyle(4,graphCol,1); lineG.beginPath();
 trail.forEach((s,i)=>{ const x=66+i*(648/Math.max(1,trail.length-1)), y=786-(s/maxS)*160; if(i===0) lineG.moveTo(x,y); else lineG.lineTo(x,y); });
 lineG.strokePath();
-lineG.fillStyle(0xffc93c,1); trail.forEach((s,i)=>{ if(i%15===0||i===trail.length-1){ const x=66+i*(648/Math.max(1,trail.length-1)), y=786-(s/maxS)*160; lineG.fillCircle(x,y,5); } });
+lineG.fillStyle(graphCol,1); trail.forEach((s,i)=>{ if(i%15===0||i===trail.length-1){ const x=66+i*(648/Math.max(1,trail.length-1)), y=786-(s/maxS)*160; lineG.fillCircle(x,y,5); } });
 // 詳細枠
 const dg=this.add.graphics(); this.drawSlash(dg,44,834,692,300,18,0x17101f,3,SPEC.COLOR_PAPER); cont.add(dg);
 const plus2=G.starHistory.filter(x=>x===2).length, plus1=G.starHistory.filter(x=>x===1).length, zero=G.starHistory.filter(x=>x===0).length, minus=G.starHistory.filter(x=>x===-1).length;
@@ -1213,7 +1296,7 @@ const on=i<=G.talent;
 const c=this.add.circle(70+i*64,1224,22, on? TIER_COLORS[i+1>6?6:i+1]: 0x3a2f4d).setAlpha(on?1:0.4); cont.add(c);
 if(on) this.time.delayedCall(600+i*260,()=>{ Snd.pip(i, i===G.talent); c.setScale(1.25); this.time.delayedCall(120,()=>c.setScale(1)); });
 }
-const note=this.txt(44,1272,'S到達率は較正で約0.3%（40,000周シミュレーション）。\nこの結果は実在の配信活動とは連動しません。',24,'#8f86a3',{lineSpacing:6}); cont.add(note);
+const note=this.txt(44,1272,'S到達率は較正で約0.2%（40,000周シミュレーション）。\nこの結果は実在の配信活動とは連動しません。',24,'#8f86a3',{lineSpacing:6}); cont.add(note);
 if(rainbowTop){ Snd.rainbow(); this.burst(W/2,444,120,RAINBOW,1.4); }
 else if(G.finalClass===4) Snd.fanfare();
 this.mainButton('もう一周',{onTap:()=>{ this.stageFlicker(false); this.wipe(()=>this.showAlloc(G.typeKey)); }});
