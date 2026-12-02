@@ -3,3 +3,4 @@ research/
 *.log
 .DS_Store
 DESIGN_TOKENS.md
+assets-src/

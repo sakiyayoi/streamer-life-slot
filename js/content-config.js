@@ -19,7 +19,8 @@ window.CONTENT = {
   fork: {
     agencyMul: 1.20,             // 事務所: 以後の伸び ×1.20
     agencyGreat: 85, agencyGood: 60, // 事務所: 舞台の競争閾値が上がる
-    great: 80, good: 55, ok: 32      // 個人勢 (従来どおり)
+    great: 80, good: 55, ok: 32,     // 個人勢 (従来どおり)
+    soloBetrayalMul: 0.5         // 個人勢: 裏切りのダメージ半減
   },
 
   // ---- 第2章 裏切りの階段 (人気指標のみ。能力は下げない) ----

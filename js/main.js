@@ -1,19 +1,19 @@
 'use strict';
-/* 配信者人生スロット v3 (Phaser 3)
-* 土台: 元ゲー「野球人生スロット」RE の実数値 (ティア重み/予告信頼度表/RUSH/フリーズ/復活)。
-* v2追加: 解像度2倍 (780×1688) / ペルソナ式スタイリッシュ (DESIGN_TOKENS.md)
-*         才能割り振り (初期値=配分×2, 成長 1+0.10×配分) / 特殊能力 (金特相当)
-*         継承 (最終クラスで次回プール加算, localStorage)
-*         パチスロ予告 (SU/群/カットイン/保留変化/チャンスボタン/激アツ柄)
-* v3追加: 内容仕様 (content-config.js): 月構成 (舞台月 3・5・8 + 9ヶ月目35% / 節目 6・12)
-*         6ヶ月目の分かれ道 (事務所×1.20 / 個人勢) / 裏切りの階段 (人気指標のみ)
-*         コメント反応 (常連5人・ライバル3人) / 中間審査 / 結果ハイライト
-*         P8〜P10 (動き・遷移・システム) と UI/UX差分 (スキップ/月境界セーブ/長押し等)
-* 演出パラメータは spec-config.js (SPEC) と yokoku-visual.js (VISUAL)、
-* 予告の確率・信頼度は yokoku-config.js (YOKOKU)、UI数値は ux-config.js (UX)、
-* 内容パラメータは content-config.js (CONTENT) を参照する。ここに直書きしない。
-* 虹の使用は最強ティア専用: 虹リール/虹予告/復活/フリーズ/結果カード最高評価のみ。
-*/
+/* 配信者人生スロット v4 (Phaser 3)
+ * v4 構造変更: 1タップ=1ヶ月×12 → 1タップ=1日×90 (3ヶ月)。
+ *   スターメーターは実在仕様どおり日次ゲージ (毎日リセット、夜にボーダー判定で星±)。
+ *   配置は 日次/週次 (土曜=試合) /月次 (方針選択) の3層 (day-config.js)。
+ *   較正: tools/simulate-v4.mjs (S到達率 実況0.25%/歌0.22%)。
+ * v4 追加: UI再設計 (HUD/ステージ/能力カード/コメント専用枠/固定アクション),
+ *   作画アセット (生成画像: KV/キャラ表情4種/背景2種/顔アイコン/ギフト),
+ *   音 (BGMシンセループ2系統 + SE一式 + ミュート。audio.js),
+ *   イベントのゲーム化 (battle.js: 型A読み合い/型C一発勝負/ギフトバトル/ランキング戦)。
+ * 確率・時系列の実数 (ティア重み/予告信頼度/RUSH/フリーズ/復活) は従来どおり。
+ * 演出パラメータは spec-config.js (SPEC)、予告確率は yokoku-config.js (YC)、
+ * UI数値は ux-config.js (UX)、内容は content-config.js (CONTENT)、
+ * 日次構造は day-config.js (DAY) を参照する。
+ * 虹の使用は最強ティア専用: 虹リール/虹予告/復活/フリーズ/結果カード最高評価のみ。
+ */
 
 // ---------- 定数 (RE実数) ----------
 const BASE = [10, 42, 28, 13, 5, 1.7, 0.3];
@@ -27,29 +27,23 @@ const RUSH_IN = [
 [15,28,15],[15,28,15],[15,28,15],[5,12,30],[5,12,30],[5,12,30]];
 const STAGE = [0.8,0.8,0.9,0.9,1.0,1.0,1.15,1.15,1.15,1.05,1.05,1.05];
 const SPEC = window.SPEC, VISUAL = window.YOKOKU_VISUAL, YC = window.YOKOKU_CONFIG;
-const UX = window.UX, CONTENT = window.CONTENT;
-const TIER_COLORS = SPEC.COLOR_TIER.concat([0xffffff]); // 0..5 + 虹は面グラデで別扱い (index6は仮置き)
+const UX = window.UX, CONTENT = window.CONTENT, DAY = window.DAY_CONFIG, SC0 = window.STAR_CONFIG;
+// Snd / BGM は audio.js のグローバル (script読込順: audio.js → main.js)
+const TIER_COLORS = SPEC.COLOR_TIER.concat([0xffffff]);
 const RAINBOW = SPEC.GRAD_RAINBOW, GOLDS = SPEC.PARTICLE_GOLDS;
 const COHORT = 120000;
 const MILESTONES = [100,300,1000,3000,10000,30000,100000];
 const CROWD_WORDS = ['草','神回','きたああ','すご！','バズれ','8888','推し','天才','鳥肌','泣いた','伝説','見てるよ'];
+const TOTAL_DAYS = DAY.totalDays;
 
 const TYPES = {
 talk: { label:'実況型', abilities:['トーク','企画力','リアクション','声','空気読み','メンタル'],
-venues:[
-{ name:'凸待ちコラボ', main:0, desc:'主能力 トーク'},
-{ name:'大型企画イベント', main:1, desc:'主能力 企画力'},
-{ name:'ライブゲーム実況', main:2, desc:'主能力 リアクション'},
-{ name:'寝落ち・歌まじり枠', main:3, desc:'主能力 声'},
-{ name:'初見対応の雑談枠', main:4, desc:'主能力 空気読み'}]},
+icons:['bubble','bulb','burst','wave','eye','heart'] },
 song: { label:'歌型', abilities:['歌唱','表現','持久力','技術','メンタル'],
-venues:[
-{ name:'歌枠ライブ', main:0, desc:'主能力 歌唱'},
-{ name:'世界観曲ステージ', main:1, desc:'主能力 表現'},
-{ name:'耐久歌枠', main:2, desc:'主能力 持久力'},
-{ name:'リクエスト歌枠', main:3, desc:'主能力 技術'}]}
+icons:['note','spark','battery','gear','heart'] }
 };
 const MENTAL_IDX = { talk:5, song:4};
+const FACE_OF_RIVAL = { '星野ひかり':'face-hikari', 'DJ雷太':'face-raita', '新人みお':'face-mio' };
 
 // ---------- ユーティリティ ----------
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
@@ -58,135 +52,81 @@ function gauss(){ let u=0,v=0; while(!u)u=Math.random(); while(!v)v=Math.random(
 function normCdf(z){ const t=1/(1+0.2316419*Math.abs(z)); const d=0.3989423*Math.exp(-z*z/2); let p=d*t*(0.3193815+t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274)))); return z>0?1-p:p;}
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fmt=n=>Math.round(n).toLocaleString('ja-JP');
-function gradeOf(v){ return v>=90?'S':v>=80?'A':v>=70?'B':v>=60?'C':v>=50?'D':v>=40?'E':v>=20?'F':'G';}
-function gradeColor(v){ return v>=90?'#ffc93c':v>=70?'#4dd8e6':v>=50?'#f5f2ea':'#b9aec4';}
+function gradeOf(v){ v=Math.round(v); return v>=90?'S':v>=80?'A':v>=70?'B':v>=60?'C':v>=50?'D':v>=40?'E':v>=20?'F':'G';}
+function gradeColor(v){ v=Math.round(v); return v>=90?'#ffc93c':v>=70?'#4dd8e6':v>=50?'#f5f2ea':'#b9aec4';}
 const css=c=>'#'+c.toString(16).padStart(6,'0');
 function vib(pattern){ if(pattern && navigator.vibrate){ try{ navigator.vibrate(pattern); }catch(e){} } }
-
-// 色予告: 最良表示ティアから固定信頼度表で生成 (RE §4.1 / P6 YOKOKU_FROM_BEST そのまま)
 function yokokuLevel(best){
 const r=Math.random();
 if(best>=6) return 6;
 if(best===5) return r<0.75?5: r<0.88?4: 0;
 if(best===4) return r<0.50?4: r<0.70?3: 0;
 if(best===3) return r<0.30?3: r<0.45?2: 0;
-return r<0.04?4: r<0.12?2: 0; // ガセ赤4%
+return r<0.04?4: r<0.12?2: 0;
 }
-
-// ---------- SU段階のサンプリング (yokoku-config の導出表を使う) ----------
-// 信頼度を失敗側圧縮で再規格化し、goldPlus 条件付き分布から段階を引く
 function suSamplingTables(typeKey){
 const p = YC.engineGoldPlusRate[typeKey] || 0.28;
 const a = YC.su.appearance, r = YC.su.reliability;
 const sumAR = a.reduce((s,x,i)=>s+x*r[i],0);
 const c = (1-p)/(1-sumAR);
 const rp = r.map(x=>1-(1-x)*c);
-return {
-whenGold: a.map((x,i)=>x*rp[i]/p),
-whenNot: a.map((x,i)=>x*(1-rp[i])/(1-p)),
-trustAdjusted: rp
-};
+return { whenGold: a.map((x,i)=>x*rp[i]/p), whenNot: a.map((x,i)=>x*(1-rp[i])/(1-p)), trustAdjusted: rp };
 }
 function sampleSUStage(goldPlus, yoko, typeKey){
 const T = suSamplingTables(typeKey);
 const dist = goldPlus? T.whenGold : T.whenNot;
 let u = Math.random(), stage = 0;
 for(let i=0;i<dist.length;i++){ u -= dist[i]; if(u<0){ stage=i; break; } stage=i; }
-// 色予告との軟らかい整合 (レポート §9-1)
 if(yoko>=5 && stage<3 && Math.random()<YC.suSampling.bumpProbWhenGoldYokoku) stage=3;
 if(yoko>=6 && stage<4 && Math.random()<YC.suSampling.bumpProbWhenRainbowYokoku) stage=4;
 if(yoko>=6 && stage>=4 && Math.random()<YC.su.su5RateWhenRainbowYokoku) stage=5;
 return stage;
 }
 
-// ---------- 音 (WebAudioシンセ。P5 の dB 指定をゲインに換算して近似) ----------
-const db2gain = db => Math.pow(10, db/20) * SPEC.SE.MASTER;
-const Snd = {
-ctx:null,
-ensure(){ if(!this.ctx){ try{ this.ctx=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}} if(this.ctx&&this.ctx.state==='suspended') this.ctx.resume();},
-tone(freq,dur,type,db,delay=0,slideTo=null){
-if(!this.ctx) return;
-const t0=this.ctx.currentTime+delay, o=this.ctx.createOscillator(), g=this.ctx.createGain();
-o.type=type||'square'; o.frequency.setValueAtTime(freq,t0);
-if(slideTo) o.frequency.exponentialRampToValueAtTime(slideTo,t0+dur);
-const v=db2gain(db==null?-20:db);
-g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(v,t0+0.01);
-g.gain.exponentialRampToValueAtTime(0.0001,t0+dur);
-o.connect(g); g.connect(this.ctx.destination); o.start(t0); o.stop(t0+dur+0.05);
-},
-press(){ this.tone(180,0.08,'square',SPEC.SE.PRESS_DB); },
-tick(){ const j=VISUAL.sound.tickRateJitter; this.tone(900*(j[0]+Math.random()*(j[1]-j[0])),0.03,'square',SPEC.SE.TICK_DB); },
-stop(tier,orderIdx){ const dbT=SPEC.SE.STOP_DB; const db = tier<=1?dbT[0]: tier<=3?dbT[1]: tier===4?dbT[2]: dbT[3];
-this.tone(300*(1+SPEC.SE.STOP_RATE_PER*orderIdx),0.07,'square',db); },
-countTick(k){ this.tone(500*(1+SPEC.SE.COUNT_RATE_PER*k),0.05,'square',SPEC.SE.COUNT_DB); },
-pip(i,last){ this.tone(660*(1+0.12*i),0.12,'triangle',-18); if(last){ for(let j=0;j<4;j++) this.tone(990*(1+0.12*j),0.08,'triangle',-16,j*0.06);} },
-yokoku(lv){ const n=Math.min(VISUAL.sound.yokokuPingMaxLayers, Math.max(0,lv-1));
-for(let i=0;i<n;i++) this.tone(520*(0.8+lv*0.12+i*0.12),0.09,'sine',SPEC.SE.YOKOKU_DB+lv, i*(VISUAL.sound.yokokuPingGapMs/1000));
-if(lv>=4) this.tone(140,0.18,'sawtooth',-17,0.02); // ignite (赤以上)
-if(lv>=5) this.tone(300,0.30,'sine',-15,0.05,900); // charge (金以上)
-if(lv>=6){ for(let i=0;i<5;i++) this.tone(660*(1+i*0.25),0.10,'square',-14,i*0.05);} // arc (虹)
-},
-cut(){ this.tone(220,0.5,'sawtooth',SPEC.SE.CUT_DB,0,40); this.tone(120,0.3,'square',-13,0.02); },
-boom(){ const [hi,lo]=SPEC.SE.BOOM_DB; for(let i=0;i<6;i++){ this.tone(70+Math.random()*60,0.4,'sawtooth', lo+Math.random()*(hi-lo), i*(0.03+Math.random()*0.04)); }
-this.tone(1200,0.3,'square',-12,0.26); this.tone(1800,0.4,'square',-12,0.30); },
-gold(){ [1,1.26,1.5,2].forEach((r,i)=>this.tone(660*r,0.12,'triangle',SPEC.SE.GOLD_DB,i*0.07)); },
-rainbow(){ [1,1.26,1.5,2].forEach((r,i)=>this.tone(660*r,0.12,'triangle',SPEC.SE.RAINBOW_DB,i*0.06));
-[2.4,2.8,3.3,4].forEach((r,i)=>this.tone(660*r,0.14,'triangle',SPEC.SE.RAINBOW_DB,0.3+i*0.06)); },
-gradeUp(i){ this.tone(523*(1+i*0.05),0.12,'triangle',SPEC.SE.GRADEUP_DB); },
-good(){ [523,659,784].forEach((f,i)=>this.tone(f,0.12,'triangle',-15,i*0.07)); },
-bad(){ this.tone(200,0.25,'sawtooth',SPEC.SE.ROLE_DOWN_DB); },
-rushIn(){ [440,554,659,880].forEach((f,i)=>this.tone(f,0.15,'square',-16,i*0.09)); },
-fanfare(){ [523,659,784,1046].forEach((f,i)=>this.tone(f,0.16,'triangle',SPEC.SE.GRADEUP_DB,i*0.08)); this.gold(); }
-};
-
 // ---------- ゲーム状態 ----------
 let G = null;
-function loadInherit(){ try{ const v=parseInt(localStorage.getItem(window.STAR_CONFIG.inheritStorageKey)||'0',10); return isNaN(v)?0:clamp(v,0,20); }catch(e){ return 0; } }
-function saveInherit(v){ try{ localStorage.setItem(window.STAR_CONFIG.inheritStorageKey, String(v)); }catch(e){} }
-// ---- 月境界オートセーブ (UX §7: 月初から自動復元) ----
+function loadInherit(){ try{ const v=parseInt(localStorage.getItem(SC0.inheritStorageKey)||'0',10); return isNaN(v)?0:clamp(v,0,20); }catch(e){ return 0; } }
+function saveInherit(v){ try{ localStorage.setItem(SC0.inheritStorageKey, String(v)); }catch(e){} }
 const RUN_SAVE_KEY = 'streamerLifeSlot.runSave';
 function saveRun(){
-if(!G || G.finished || G.month>=12) return;
+if(!G || G.finished || G.day>=TOTAL_DAYS) return;
 try{
 const s = Object.assign({}, G, { milestonesHit:[...G.milestonesHit], rivals: G.rivals.map(r=>({name:r.name, followers:r.followers, growth:r.growth})) });
 localStorage.setItem(RUN_SAVE_KEY, JSON.stringify(s));
 }catch(e){}
 }
-function loadRunSave(){ try{ const s=localStorage.getItem(RUN_SAVE_KEY); return s? JSON.parse(s): null; }catch(e){ return null; } }
+function loadRunSave(){ try{ const s=localStorage.getItem(RUN_SAVE_KEY); if(!s) return null; const o=JSON.parse(s); return (typeof o.day==='number')? o : null; }catch(e){ return null; } }
 function clearRunSave(){ try{ localStorage.removeItem(RUN_SAVE_KEY); }catch(e){} }
-function allocPool(){ return window.STAR_CONFIG.alloc.basePool + loadInherit(); }
+function allocPool(){ return SC0.alloc.basePool + loadInherit(); }
 function randomAlloc(n,pool){
 const a=Array(n).fill(0); let left=pool;
-while(left>0){ const i=rnd(0,n-1); if(a[i]<window.STAR_CONFIG.alloc.maxPerAbility){ a[i]++; left--; } }
+while(left>0){ const i=rnd(0,n-1); if(a[i]<SC0.alloc.maxPerAbility){ a[i]++; left--; } }
 return a;
 }
 function newLife(lifeNo, typeKey, alloc){
 const n = TYPES[typeKey].abilities.length;
 const strong = rnd(0,n-1); let weak = rnd(0,n-1); if(weak===strong) weak=(weak+1)%n;
 return {
-lifeNo, typeKey, month:0, alloc: alloc.slice(),
-vals: alloc.map(a=>a*window.STAR_CONFIG.alloc.initMul),
+lifeNo, typeKey, day:0, alloc: alloc.slice(),
+vals: alloc.map(a=>a*SC0.alloc.initMul),
 talent: pickW(TAL_P), gtype: pickW(TYPE_P), strong, weak,
-specBuffs: [], // [{idx, name}]
-rush:0, boostNext:false,
-followers: 3, venueBonus:0, venueLog:[], reviveCount:0, rushMonths:0,
+specBuffs: [], rush:false, boostNext:false,
+followers: 3, venueBonus:0, venueLog:[], reviveCount:0, rushDays:0,
 freezeSeen:false, bloomSeen:false, milestonesHit:new Set(),
-cls:0, stars:0, monthPoints:0, starHistory:[], borders:null,
-holdColor:null, frameStyle:0, finished:false, finalScore:null, finalClass:null, finalRank:null,
-lastRank: COHORT, role:'見習い',
-// ---- v3 内容仕様の状態 ----
-venueExtra9: Math.random() < CONTENT.venueExtraRate, // 9ヶ月目の格上げ抽選 (人生開始時に確定)
-usedVenues: [],                 // 同一舞台は1プレイ1回まで (プール枯渇時のみ再出)
-agency: null,                   // 分かれ道: true=事務所 / false=個人勢 / null=未選択
-forkShown: false,               // 分かれ道の遅延開示をしたか
-roleShift: 0,                   // 立場の段シフト (裏切り2で -1)
-betrayalPlan: null,             // 'small' | 'mid' | null (月初に抽選、月末に解決)
-betrayalLastMonth: false,       // 裏切り翌月は抽選半減
+cls:0, stars:0, dayPoints:0, starHistory:[], starTrail:[], borders:null,
+holdColor:null, finished:false, finalScore:null, finalClass:null, finalRank:null,
+lastRank: COHORT,
+// ---- v4 日次構造 ----
+policies:[null,null,null], policy:null,
+matchCount:0, stageCount:0, usedVenues:[],
+agency: null, forkShown: false,
+roleShift: 0, betrayalPlan: null, betrayalLastDay: false,
 betrayalSeen: false, midBetrayalSeen: false, recovered: false, buzzSeen: false,
-bestTierSeen: 0, bestRainbowVenue: '', // 最終月の演出格の下限保証用
-fanLove: {},                    // 常連の応援度 (内部値のみ)
+bestTierSeen: 0, bestRainbowVenue: '',
+fanLove: {},
 rivals: CONTENT.rivals.map(r=>({ name:r.name, followers:r.start, growth:r.growth })),
-rivalPassedAtFinal: false
+rivalPassedAtFinal: false,
+matchLog: []
 };
 }
 function avg(){ return G.vals.reduce((a,b)=>a+b,0)/G.vals.length; }
@@ -196,70 +136,90 @@ function roleIdx(){ const a=avg(); const base = a>=55?4 : a>=45?3 : a>=32?2 : a>
 return clamp(base + (G? G.roleShift:0), 0, 4); }
 function roleOf(){ return ROLE_NAMES[roleIdx()]; }
 function roleBonus(){ return ROLE_BONUS[roleIdx()]; }
-function isVenueMonth(m){ return CONTENT.venueMonths.includes(m) || (m===CONTENT.venueExtraMonth && G.venueExtra9); }
+function monthIdxOf(d){ return Math.floor(d / DAY.daysPerMonth); }
+function dowOf(d){ return d % 7; }
 function currentRank(){
-const m=G.month+1, mean=5.5+3.0*m, sd=3.5+0.55*m;
+const t=(G.day+1)/7.5, mean=5.5+3.0*t, sd=3.5+0.55*t;
 const pct=normCdf((avg()-mean)/sd);
 return clamp(Math.round((1-pct)*COHORT),1,COHORT);
 }
-function specMul(i){ return G.specBuffs.some(b=>b.idx===i)? window.STAR_CONFIG.spec.growthMul : 1; }
-function starClassOf(stars){ const th=window.STAR_CONFIG.starThresholds; let c=0; th.forEach((t,i)=>{ if(stars>=t) c=i+1; }); return c; }
+function specMul(i){ return G.specBuffs.some(b=>b.idx===i)? SC0.spec.growthMul : 1; }
+function starClassOf(stars){ const th=SC0.starThresholds; let c=0; th.forEach((t,i)=>{ if(stars>=t) c=i+1; }); return c; }
 function starOutlook(points,borders){ return points>=borders.b3?2 : points>=borders.b2?1 : points>=borders.b1?0 : -1; }
 function rollBorders(){
-const SC=window.STAR_CONFIG, base=SC.bordersByType[G.typeKey];
-const surge=clamp(1+gauss()*SC.borderSurgeSd, SC.borderSurgeMin, SC.borderSurgeMax);
+const base=SC0.bordersByType[G.typeKey];
+const sd = SC0.borderSurgeSd * ((G.policy && G.policy.id==='steady')? DAY.policies[3].surgeSdMul : 1);
+const surge=clamp(1+gauss()*sd, SC0.borderSurgeMin, SC0.borderSurgeMax);
 return { b1:Math.round(base[0]*surge), b2:Math.round(base[1]*surge), b3:Math.round(base[2]*surge) };
 }
-function meterMax(){ return window.STAR_CONFIG.meterMaxByType[G.typeKey]; }
+function meterMax(){ return SC0.meterMaxByType[G.typeKey]; }
+function dayKind(d){
+if(d===DAY.forkDay) return 'fork';
+if(dowOf(d)===DAY.matchDow){ const mi=(d-DAY.matchDow)/7; return mi%2===0? 'giftbattle':'ranking'; }
+const si=DAY.stageDays.indexOf(d);
+if(si>=0) return si%2===0? 'stageA':'stageC';
+return 'normal';
+}
 
 // ---------- メインシーン ----------
 const W = 780, H = 1688;
 class GameScene extends Phaser.Scene {
 constructor(){ super('game'); }
+preload(){
+const A='assets/';
+[['kv','kv.webp'],['chara-normal','chara-normal.webp'],['chara-joy','chara-joy.webp'],['chara-sad','chara-sad.webp'],['chara-buzz','chara-buzz.webp'],
+['bg-room','bg-room.webp'],['bg-stage','bg-stage.webp'],['icon-gift','icon-gift.webp'],
+['face-hikari','face-hikari.webp'],['face-raita','face-raita.webp'],['face-mio','face-mio.webp'],['face-fan','face-fan.webp']
+].forEach(([k,f])=>this.load.image(k, A+f));
+}
 create(){
 this.W=W; this.H=H;
+window.__slotScene=this;
 this.makeTextures();
 this.add.rectangle(W/2,H/2,W,H,SPEC.COLOR_BG);
-this.add.tileSprite(W/2,H/2,W,H,'halftone').setAlpha(0.07).setDepth(0);
-// 斜めの帯 (構図を動かす): 右上にネオンピンク、左下に白の細帯
+this.add.tileSprite(W/2,H/2,W,H,'halftone').setAlpha(0.06).setDepth(0);
 const band1=this.add.rectangle(W-60,-30,560,64,SPEC.COLOR_MAIN).setRotation(-0.42).setDepth(1);
 const band2=this.add.rectangle(30,H-40,420,26,SPEC.COLOR_PAPER).setRotation(-0.42).setDepth(1);
 this.ui={};
-this.buildStaticUI();
+this.comments=[];
+this.buildLayout();
 this.lastInput=Date.now();
 this.baseScale=1; this._skipping=false; this.skipLocked=false; this.seqStart=0;
-this.input.on('pointerdown',()=>{ this.lastInput=Date.now(); if(this.decorPaused){ this.decorPaused=false; if(this.ui.decorStar) this.ui.decorStar.setVisible(true); }
-// スキップ (UX §3): 演出開始+300msで解禁。busy中のタップで残りを圧縮する。
-// フリーズ静止部・復活暗転部 (skipLocked) は無音の信号を守るため圧縮しない
+this.input.on('pointerdown',()=>{ this.lastInput=Date.now();
+Snd.ensure(); if(window.BGM && G && !G.finished && BGM.mode==='off') BGM.start(G.rush? 'battle':'normal');
 if(this.busy && !this.skipLocked && !this._skipping && this.seqStart && Date.now()-this.seqStart>UX.SKIP_UNLOCK_MS){
-this._skipping=true; this.time.timeScale=this.baseScale*10; this.tweens.timeScale=this.baseScale*10;
+this._skipping=true; this.time.timeScale=10; this.tweens.timeScale=10;
 }
 });
-this.time.addEvent({delay:1000,loop:true,callback:()=>{ if(Date.now()-this.lastInput>SPEC.T.IDLE_STOP_MS){ this.decorPaused=true; if(this.ui.decorStar) this.ui.decorStar.setVisible(false); } }});
-// 月境界セーブがあれば月初から自動復元する
+this.time.addEvent({delay:1000,loop:true,callback:()=>{ if(Date.now()-this.lastInput>SPEC.T.IDLE_STOP_MS){ if(this.ui.decorStar) this.ui.decorStar.setVisible(false); } else if(this.ui.decorStar) this.ui.decorStar.setVisible(true); }});
 if(!this.tryRestore()) this.showTitle();
 }
 update(){
 if(this._skipping && !this.busy){ this._skipping=false; this.time.timeScale=this.baseScale; this.tweens.timeScale=this.baseScale; }
 }
+setFF(on){
+this.baseScale = on? 3: 1;
+if(!this._skipping){ this.time.timeScale=this.baseScale; this.tweens.timeScale=this.baseScale; }
+if(this.ui.ffLbl) this.ui.ffLbl.setText(on? '早送り ×3' : '早送り OFF');
+if(this.ui.ffBtnG) this.ui.ffBtnG.clear(), this.drawSlash(this.ui.ffBtnG,-68,-48,136,96,16, on? SPEC.COLOR_MAIN:0x2a2140, 3, SPEC.COLOR_PAPER);
+}
 tryRestore(){
 const s=loadRunSave();
-if(!s || s.finished || s.month>=12 || !TYPES[s.typeKey]) return false;
+if(!s || s.finished || s.day>=TOTAL_DAYS || !TYPES[s.typeKey]) return false;
 G=s; G.milestonesHit=new Set(s.milestonesHit||[]);
-this.logLines=[];
-this.refreshAbilities(); this.refreshHeader();
-this.log('セーブから復帰（'+(G.month+1)+'ヶ月目の頭）','#4dd8e6');
-this.monthStart(true);
+G.policy = G.policies[monthIdxOf(G.day)] || null;
+this.refreshAbilities(); this.refreshHeader(); this.setChara('normal'); this.setStageBg('room');
+this.pushComment(null,'▶ セーブから復帰（'+(G.day+1)+'日目の朝）','#4dd8e6');
+if(G.day%DAY.daysPerMonth===0 && !G.policy) this.showPolicy();
+else this.dayStart(true);
 return true;
 }
 makeTextures(){
 let g=this.make.graphics({x:0,y:0},false);
 g.fillStyle(0xffffff,1); g.fillCircle(8,8,7); g.generateTexture('dot',16,16); g.clear();
 g.fillStyle(0xffffff,1); g.fillCircle(15,15,3.5); g.generateTexture('halftone',30,30); g.clear();
-// 星 (12頂点バースト、外径46/内径25)
 const pts=[]; for(let i=0;i<24;i++){ const r=i%2?25:46, a=Math.PI*i/12-Math.PI/2; pts.push({x:48+r*Math.cos(a), y:48+r*Math.sin(a)}); }
 g.fillStyle(0xffffff,1); g.fillPoints(pts,true); g.generateTexture('star',96,96); g.clear();
-// ネオンピンク柄 (黒地+ブロブ+白縁): 面積率 約22〜30% を狙う
 const P=VISUAL.pattern, T=P.tileSize;
 g.fillStyle(P.baseColor,1); g.fillRect(0,0,T,T);
 for(let c=0;c<8;c++){
@@ -268,12 +228,33 @@ for(let b=0;b<nBlob;b++){ const bx=cx+rnd(-26,26), by=cy+rnd(-26,26), br=rnd(17,
 g.fillStyle(0xffffff,1); g.fillCircle(bx,by,br+P.outlinePx);
 g.fillStyle(P.inkColor,1); g.fillCircle(bx,by,br); }
 }
-g.generateTexture('pattern',T,T); g.destroy();
+g.generateTexture('pattern',T,T);
+// 能力アイコン (ピクトグラムを白で描き、利用時に tint する)
+const ICONS={
+bubble(gr){ gr.fillRoundedRect(6,12,52,36,10); gr.fillTriangle(18,46,30,46,20,60); },
+bulb(gr){ gr.fillCircle(32,26,17); gr.fillRect(26,42,12,8); gr.fillRect(27,52,10,4); },
+burst(gr){ for(let i=0;i<8;i++){ const a=Math.PI*i/4; gr.fillTriangle(32+Math.cos(a)*8,32+Math.sin(a)*8, 32+Math.cos(a-0.32)*8,32+Math.sin(a-0.32)*8, 32+Math.cos(a)*27,32+Math.sin(a)*27);} gr.fillCircle(32,32,7); },
+wave(gr){ [14,26,38].forEach(r=>{ gr.lineStyle(5,0xffffff,1); gr.beginPath(); gr.arc(20,32,r,-0.9,0.9,false); gr.strokePath(); }); gr.fillCircle(14,32,5); },
+eye(gr){ gr.fillEllipse(32,32,52,30); gr.fillStyle(0x000000,1); gr.fillCircle(32,32,11); gr.fillStyle(0xffffff,1); },
+heart(gr){ gr.fillCircle(22,24,11); gr.fillCircle(42,24,11); gr.fillTriangle(12,30,52,30,32,56); },
+note(gr){ gr.fillEllipse(22,48,18,13); gr.fillRect(28,10,5,38); gr.fillTriangle(28,10,46,16,28,24); },
+spark(gr){ gr.fillTriangle(32,4,38,26,60,32); gr.fillTriangle(60,32,38,38,32,60); gr.fillTriangle(32,60,26,38,4,32); gr.fillTriangle(4,32,26,26,32,4); },
+battery(gr){ gr.lineStyle(5,0xffffff,1); gr.strokeRect(8,20,42,24); gr.fillRect(52,27,5,10); gr.fillRect(13,25,24,14); },
+gear(gr){ for(let i=0;i<6;i++){ const a=Math.PI*i/3; gr.fillRect(27,4,10,14); const gg=gr; gg.save?.(); } gr.fillCircle(32,32,20); gr.fillStyle(0x000000,1); gr.fillCircle(32,32,8); gr.fillStyle(0xffffff,1); }
+};
+Object.keys(ICONS).forEach(name=>{
+g.clear(); g.fillStyle(0xffffff,1); g.lineStyle(5,0xffffff,1);
+if(name==='gear'){ // ギアは歯を回転描画できないので星型歯車で近似
+const gp=[]; for(let i=0;i<16;i++){ const r=i%2?17:26, a=Math.PI*i/8; gp.push({x:32+r*Math.cos(a), y:32+r*Math.sin(a)}); }
+g.fillPoints(gp,true); g.fillStyle(0x000000,1); g.fillCircle(32,32,9);
+} else ICONS[name](g);
+g.generateTexture('icon-'+name,64,64);
+});
+g.destroy();
 }
 txt(x,y,str,size,color,opts={}){
 return this.add.text(x,y,str,Object.assign({fontFamily:VISUAL.font.family,fontSize:size+'px',color:color||SPEC.COLOR_PAPER_CSS,resolution:2},opts));
 }
-// 平行四辺形の点列 (左上と右下を cut だけ斜めに切る)
 slashPts(x,y,w,h,cut){ return [{x:x+cut,y},{x:x+w,y},{x:x+w-cut,y:y+h},{x,y:y+h}]; }
 drawSlash(g,x,y,w,h,cut,fill,strokeW,strokeColor){
 const pts=this.slashPts(x,y,w,h,cut);
@@ -281,109 +262,199 @@ if(fill!=null){ g.fillStyle(fill,1); g.fillPoints(pts,true); }
 if(strokeW){ g.lineStyle(strokeW,strokeColor==null?SPEC.COLOR_PAPER:strokeColor,1); g.strokePoints(pts,true); }
 return pts;
 }
-glowSlash(x,y,w,h,cut,color,layers){
-const c=this.add.container(0,0).setDepth(2);
-layers.forEach((L,i)=>{
-const gg=this.add.graphics();
-const alpha=VISUAL.glow.neonPink.alphas[Math.min(i,VISUAL.glow.neonPink.alphas.length-1)];
-gg.fillStyle(color,alpha); gg.fillPoints(this.slashPts(x-L,y-L,w+L*2,h+L*2,cut),true);
-c.add(gg);
-});
-return c;
-}
-buildStaticUI(){
+fitText(t, maxW, minSize){ let s=parseInt(t.style.fontSize,10)||28; const min=minSize||22; while(t.width>maxW && s>min){ s-=2; t.setFontSize(s); } }
+
+// ---------- レイアウト (UI再設計: HUD/ステージ/能力カード/コメント枠/固定アクション) ----------
+buildLayout(){
 const u=this.ui;
-// 見出し帯
-const hg=this.add.graphics().setDepth(3);
-this.drawSlash(hg,18,26,560,86,26,SPEC.COLOR_MAIN);
-u.title=this.txt(52,44,'配信者人生スロット',54,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(4);
-u.title.setShadow(0,0,'#0d0d12',0);
-u.enLabel=this.txt(54,30,'STREAMER LIFE SLOT',19,'#0d0d12',{fontStyle:'bold'}).setDepth(4);
-u.month=this.txt(30,116,'',28,'#8f86a3').setDepth(4);
-// スターメーター (白パネル+黒文字)
-const mg=this.add.graphics().setDepth(3);
-mg.fillStyle(0x000000,0.55); mg.fillPoints(this.slashPts(34,150,732,248,30),true);
-this.drawSlash(mg,24,140,732,248,30,SPEC.COLOR_PAPER,0);
-u.meterLabel=this.txt(58,156,'STAR METER',22,'#0d0d12',{fontStyle:'bold'}).setDepth(4);
-u.meterRank=this.txt(54,190,'―',92,'#0d0d12',{fontStyle:'bold'}).setDepth(4);
-u.starTab=this.add.graphics().setDepth(4);
-u.starTabTxt=this.txt(0,168,'',36,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(5);
-u.meterNote=this.txt(W-56,156,'メーターは毎月リセット',26,'#0d0d12').setOrigin(1,0).setDepth(4);
-u.holdStar=this.add.image(672,268,'star').setDisplaySize(96,96).setDepth(5).setTint(0xcccccc);
-u.holdLbl=this.txt(656,320,'星 見込み',26,'#0d0d12',{fontStyle:'bold'}).setOrigin(0.5,0).setDepth(4);
-u.meterBarBg=this.add.rectangle(58,322,556,26,0x0d0d12).setOrigin(0,0.5).setDepth(4);
-u.meterBar=this.add.rectangle(58,322,4,26,SPEC.COLOR_MAIN).setOrigin(0,0.5).setDepth(5);
-u.meterSpark=this.add.particles(0,0,'dot',{speed:{min:30,max:120},lifespan:500,quantity:0,emitting:false,tint:[0xff2e9a,0xffffff,0xffc93c],scale:{start:0.7,end:0}}).setDepth(6);
-u.meterTicks=this.add.graphics().setDepth(5);
-u.meterBandLbl=this.txt(58,352,'',25,'#0d0d12',{fontStyle:'bold'}).setDepth(4);
-u.decorStar=this.add.image(W-70,470,'star').setDisplaySize(54,54).setTint(SPEC.COLOR_MAIN).setDepth(2).setAlpha(0.8);
-this.tweens.add({targets:u.decorStar,rotation:Math.PI*2,duration:30000,repeat:-1,ease:'Linear'}); // 12deg/s = 30秒/周
-// ステータス
-u.status=this.txt(28,424,'',38,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(4);
-u.status2=this.txt(28,478,'',29,'#b9aec4').setDepth(4);
-// 能力パネル
-const pg=this.add.graphics().setDepth(3);
-pg.fillStyle(SPEC.COLOR_MAIN,0.9); pg.fillPoints(this.slashPts(26,526,748,566,30),true);
-this.drawSlash(pg,16,516,748,566,30,0x17101f,4,SPEC.COLOR_PAPER);
-u.panelG=pg;
-u.abilLabel=this.txt(44,530,'ABILITY',22,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(4);
-u.frameG=this.add.graphics().setDepth(8); // 予告枠フラッシュ用
+// ===== ステージ (196..692): 背景アート + 部屋シルエット + キャラ =====
+this.drawRoomSilhouette();
+u.bgRoom = this.textures.exists('bg-room')? this.add.image(W/2,444,'bg-room').setDisplaySize(820,540).setDepth(2) : null;
+u.bgStage = this.textures.exists('bg-stage')? this.add.image(W/2,444,'bg-stage').setDisplaySize(820,540).setDepth(2).setAlpha(0) : null;
+u.stageGlow = this.add.rectangle(W/2,444,W,496,SPEC.COLOR_MAIN).setAlpha(0).setDepth(3);
+u.chara = this.textures.exists('chara-normal')? this.add.image(606,452,'chara-normal').setDepth(4) : null;
+if(u.chara){ const s=492/u.chara.height; u.chara.setScale(s); }
+u.charaFallback = this.add.graphics().setDepth(4);
+if(!u.chara) this.drawCharaFallback('normal');
+u.stageFrame = this.add.graphics().setDepth(8);
+this.drawSlash(u.stageFrame,8,196,764,496,24,null,5,SPEC.COLOR_PAPER);
+u.frameG = this.add.graphics().setDepth(9); // 予告枠フラッシュ (ステージ枠)
+u.statusChip = this.add.graphics().setDepth(6);
+u.status = this.txt(30,214,'',31,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(7);
+u.status2 = this.txt(30,254,'',24,'#cfc4d8').setDepth(7);
+u.decorStar = this.add.image(64,640,'star').setDisplaySize(46,46).setTint(SPEC.COLOR_MAIN).setDepth(5).setAlpha(0.85);
+this.tweens.add({targets:u.decorStar,rotation:Math.PI*2,duration:30000,repeat:-1,ease:'Linear'});
+// ===== HUD (8..196) =====
+const hg=this.add.graphics().setDepth(10);
+hg.fillStyle(0x000000,0.45); hg.fillPoints(this.slashPts(18,16,748,184,26),true);
+this.drawSlash(hg,10,8,748,184,26,0x14101d,3,SPEC.COLOR_PAPER);
+u.dayTxt = this.txt(30,20,'',40,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(11);
+u.daySub = this.txt(30,68,'',24,'#b9aec4').setDepth(11);
+u.classTxt = this.txt(30,104,'―',56,'#f5f2ea',{fontStyle:'bold'}).setDepth(11);
+u.holdStar = this.add.image(302,132,'star').setDisplaySize(54,54).setDepth(11).setTint(0xcccccc).setAlpha(0.55);
+u.starTxt = this.txt(340,112,'',36,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setDepth(11);
+u.meterLabel = this.txt(452,100,'STAR METER',20,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(11);
+u.meterBarBg = this.add.rectangle(452,140,288,26,0x0d0d12).setOrigin(0,0.5).setDepth(11);
+u.meterBar = this.add.rectangle(452,140,4,26,SPEC.COLOR_MAIN).setOrigin(0,0.5).setDepth(12);
+u.meterTicks = this.add.graphics().setDepth(12);
+u.meterSpark = this.add.particles(0,0,'dot',{speed:{min:30,max:120},lifespan:500,quantity:0,emitting:false,tint:[0xff2e9a,0xffffff,0xffc93c],scale:{start:0.7,end:0}}).setDepth(13);
+u.bandLbl = this.txt(452,162,'',22,'#cfc4d8').setDepth(11);
+// ミュート (HUD右上・固定位置)
+u.muteG = this.add.graphics().setDepth(11);
+this.drawSlash(u.muteG,648,20,104,52,12,0x2a2140,2,SPEC.COLOR_PAPER);
+u.muteLbl = this.txt(700,32,'音 ON',24,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0).setDepth(12);
+u.muteG.setInteractive(new Phaser.Geom.Polygon(this.slashPts(648,20,104,52,12)), Phaser.Geom.Polygon.Contains);
+u.muteG.on('pointerdown',()=>{ Snd.ensure(); const m=window.AUDIO.toggleMute(); u.muteLbl.setText(m?'音 OFF':'音 ON'); if(!m) Snd.press(); });
+if(window.AUDIO.isMuted()) u.muteLbl.setText('音 OFF');
+// ===== 能力パネル (692..1172) =====
+const pg=this.add.graphics().setDepth(10);
+pg.fillStyle(SPEC.COLOR_MAIN,0.9); pg.fillPoints(this.slashPts(26,702,748,478,30),true);
+this.drawSlash(pg,16,692,748,478,30,0x17101f,4,SPEC.COLOR_PAPER);
+u.abilLabel = this.txt(44,704,'ABILITY',22,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(11);
+u.totalTxt = this.txt(736,700,'',32,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(1,0).setDepth(11);
 u.rows=[];
-// ログ
-u.log=[]; for(let i=0;i<4;i++) u.log.push(this.txt(28,1112+i*37,'',28,'#cfc4d8').setDepth(4));
-// 操作エリア
-u.area=this.add.container(0,0).setDepth(10);
-u.fx=this.add.container(0,0).setDepth(40);      // 群・カットイン等
+// ===== コメント専用枠 (1172..1464): 文字は必ずこの無地面の上に置く =====
+const cg=this.add.graphics().setDepth(10);
+cg.fillStyle(0x000000,0.5); cg.fillPoints(this.slashPts(26,1182,748,290,24),true);
+this.drawSlash(cg,16,1172,748,290,24,0x120d18,4,SPEC.COLOR_PAPER);
+u.commentHead = this.txt(38,1182,'COMMENTS',21,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setDepth(11);
+u.commentRows=[];
+for(let i=0;i<5;i++){
+const y=1222+i*48;
+const icon=this.add.image(62,y+20,'face-fan').setDisplaySize(40,40).setDepth(11).setVisible(false);
+const t=this.txt(92,y,'',32,SPEC.COLOR_PAPER_CSS).setDepth(11);
+u.commentRows.push({icon,t});
+}
+// ===== アクション帯 (1464..1688): 主要ボタンは常に同じ位置 =====
+u.area=this.add.container(0,0).setDepth(20);
+u.fx=this.add.container(0,0).setDepth(40);
 u.dark=this.add.rectangle(W/2,H/2,W,H,0x000000).setAlpha(0).setDepth(50);
 u.flash=this.add.rectangle(W/2,H/2,W,H,0xffffff).setAlpha(0).setDepth(51);
 u.edgeL=this.add.rectangle(14,H/2,28,H,0xff3b52).setAlpha(0).setDepth(49);
 u.edgeR=this.add.rectangle(W-14,H/2,28,H,0xff3b52).setAlpha(0).setDepth(49);
-u.word=this.txt(W/2,806,'',96,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5).setAlpha(0).setDepth(60);
+u.word=this.txt(W/2,444,'',96,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5).setAlpha(0).setDepth(60);
 u.word.setStroke('#0d0d12',10);
+// 固定サイドボタン (タイトルへ / 早送り): 画面が変わっても位置は動かない
+u.titleBtn=this.fixedButton(84,1572,136,96,'タイトル',24,()=>{ saveRun(); if(window.BGM) BGM.setMode('normal'); this.showTitle(); });
+u.ffBtnG=this.add.graphics().setDepth(21);
+this.drawSlash(u.ffBtnG,628,1524,136,96,16,0x2a2140,3,SPEC.COLOR_PAPER);
+u.ffLbl=this.txt(696,1552,'早送り OFF',24,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0).setDepth(22);
+u.ffZone=this.add.zone(696,1572,136,96).setInteractive();
+u.ffZone.on('pointerdown',()=>{ Snd.ensure(); Snd.press(); this.setFF(this.baseScale===1); });
 this.busy=false;
 }
-log(msg,color){
-this.logLines=this.logLines||[];
-this.logLines.push({msg,color:color||'#cfc4d8'});
-if(this.logLines.length>4) this.logLines.shift();
-this.ui.log.forEach((t,i)=>{ const L=this.logLines[i]; t.setText(L?L.msg:''); t.setColor(L?L.color:'#cfc4d8'); });
+setFixedVisible(v){
+const u=this.ui;
+[u.titleBtn,u.ffBtnG,u.ffLbl].forEach(o=>{ if(o) o.setVisible(v); });
+if(u.ffZone){ if(v) u.ffZone.setInteractive(); else u.ffZone.disableInteractive(); }
+}
+fixedButton(x,y,w,h,label,size,onTap){
+const cont=this.add.container(x,y).setDepth(21);
+const g=this.add.graphics(); const pts=this.drawSlash(g,-w/2,-h/2,w,h,16,0x2a2140,3,SPEC.COLOR_PAPER);
+const t=this.txt(0,-size/2-4,label,size,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
+cont.add([g,t]);
+g.setInteractive(new Phaser.Geom.Polygon(pts), Phaser.Geom.Polygon.Contains);
+g.on('pointerdown',()=>{ Snd.ensure(); Snd.press(); if(onTap) onTap(); });
+return cont;
+}
+drawRoomSilhouette(){
+// 生成背景の下に常設する部屋シルエット (棚・モニタ・照明・マイクをベタ+ハーフトーンで)
+const g=this.add.graphics().setDepth(1);
+g.fillStyle(0x191223,1); g.fillRect(8,196,764,496);
+g.fillStyle(0x241a33,1);
+g.fillRect(36,250,180,10); g.fillRect(36,320,180,10); // 棚
+g.fillRect(52,272,34,44); g.fillRect(100,268,26,48); g.fillRect(150,276,44,40); // 棚の小物
+g.fillRect(300,300,220,140); // モニタ
+g.fillStyle(SPEC.COLOR_MAIN,0.25); g.fillRect(312,312,196,116);
+g.fillStyle(0x241a33,1);
+g.fillRect(398,440,14,60); // モニタ脚
+g.fillRect(120,470,520,16); // デスク
+g.fillRect(560,330,10,120); g.fillCircle(566,322,16); // マイクアーム+マイク
+g.fillStyle(SPEC.COLOR_MAIN,0.5); g.fillRect(36,214,300,6); // 照明ライン
+g.fillStyle(0xffffff,0.05); for(let x=30;x<760;x+=30) for(let y=210;y<680;y+=30) g.fillCircle(x,y,3.5);
+this.ui.roomSilhouette=g;
+}
+drawCharaFallback(expr){
+const g=this.ui.charaFallback; g.clear();
+g.fillStyle(0x0d0d12,0.9); g.fillCircle(606,330,86); g.fillRect(520,400,172,180); // 頭+体シルエット
+g.fillStyle(SPEC.COLOR_MAIN,1); g.fillRect(538,392,136,10); // ネオンピンクの差し色
+g.fillStyle(0xf5f2ea,1);
+if(expr==='joy'){ g.fillCircle(576,326,7); g.fillCircle(636,326,7); }
+else if(expr==='sad'){ g.fillRect(566,322,18,5); g.fillRect(628,322,18,5); }
+else { g.fillCircle(576,326,6); g.fillCircle(636,326,6); }
+}
+setChara(expr){
+const u=this.ui, key='chara-'+expr;
+if(u.chara && this.textures.exists(key)){ u.chara.setTexture(key); u.chara.setVisible(true); u.charaFallback.clear();
+u.chara.setScale(492/u.chara.height);
+this.tweens.add({targets:u.chara,scale:u.chara.scale*1.04,duration:130,yoyo:true,ease:'Quad.easeOut'});
+} else if(!u.chara){ this.drawCharaFallback(expr); }
+}
+setStageBg(which){
+const u=this.ui;
+if(which==='stage' && u.bgStage){ this.tweens.add({targets:u.bgStage,alpha:1,duration:400}); if(u.bgRoom) this.tweens.add({targets:u.bgRoom,alpha:0.25,duration:400}); }
+else { if(u.bgStage) this.tweens.add({targets:u.bgStage,alpha:0,duration:400}); if(u.bgRoom) this.tweens.add({targets:u.bgRoom,alpha:1,duration:400}); }
+}
+stageFlicker(on){
+if(this._flickerEv){ this._flickerEv.remove(); this._flickerEv=null; }
+if(on){ this._flickerEv=this.time.addEvent({delay:180,loop:true,callback:()=>{ this.ui.stageGlow.setAlpha(Math.random()<0.5?0.10:0.22); }}); }
+else this.ui.stageGlow.setAlpha(0);
+}
+// ---------- コメント (専用枠の中だけに流す) ----------
+pushComment(faceKey, text, color){
+this.comments.push({faceKey, text, color:color||'#f5f2ea'});
+if(this.comments.length>40) this.comments.shift();
+this.renderComments();
+}
+log(msg,color){ this.pushComment(null,'▶ '+msg, color||'#cfc4d8'); }
+renderComments(){
+const rows=this.ui.commentRows, list=this.comments.slice(-5);
+rows.forEach((r,i)=>{
+const c=list[i];
+if(!c){ r.icon.setVisible(false); r.t.setText(''); return; }
+if(c.faceKey && this.textures.exists(c.faceKey)){ r.icon.setTexture(c.faceKey); r.icon.setVisible(true); }
+else r.icon.setVisible(false);
+r.t.setFontSize(32); r.t.setText(c.text); r.t.setColor(c.color);
+r.t.setX(c.faceKey? 92: 40);
+this.fitText(r.t, W-70-r.t.x, 24);
+});
 }
 refreshHeader(){
-this.ui.month.setText(G? Math.min(G.month+1,12)+'ヶ月目 / 12 ・ あと'+Math.max(0,11-G.month)+'ヶ月で結果 ・ '+G.lifeNo+'回目の人生' : '');
-if(!G) return;
+const u=this.ui;
+if(!G){ u.dayTxt.setText(''); u.daySub.setText(''); return; }
+const d=G.day, dow=dowOf(d);
+u.dayTxt.setText('DAY '+(d+1)+' / '+TOTAL_DAYS);
+const polName = G.policy? (G.policy.names[G.typeKey]) : '方針未定';
+u.daySub.setText((monthIdxOf(d)+1)+'ヶ月目 ・ '+DAY.weekdayNames[dow]+'曜 ・ 方針: '+polName+' ・ あと'+(TOTAL_DAYS-d-1)+'日');
 const rk=currentRank(); G.lastRank=rk;
-const tags=[];
-if(G.rush>0) tags.push('バズ期RUSH中(継続率60%)');
-if(G.boostNext) tags.push('応援ギフトで次月ブースト');
-this.ui.status.setText('フォロワー '+fmt(G.followers)+'人　順位 '+fmt(rk)+'位');
-this.ui.status2.setText('立場: '+roleOf()+(tags.length?'　'+tags.join(' / '):''));
+u.status.setText('フォロワー '+fmt(G.followers)+'人　順位 '+fmt(rk)+'位');
+const sw=u.status.width+44; u.statusChip.clear(); u.statusChip.fillStyle(0x0d0d12,0.82); u.statusChip.fillRect(20,206,sw,86);
+const tags=[]; if(G.rush) tags.push('バズ期RUSH中'); if(G.boostNext) tags.push('応援ブースト');
+u.status2.setText('立場: '+roleOf()+(tags.length?'　'+tags.join(' / '):''));
 this.refreshMeter();
 }
 refreshMeter(){
 if(!G) return;
-const SC=window.STAR_CONFIG, cls=SC.classes[G.cls], u=this.ui;
-u.meterRank.setText(cls.name);
-u.meterRank.setColor(cls.id==='D'?'#6b6472': cls.id==='S'?'#a87400':'#0d0d12');
-// 星タブ (黒帯に白文字)
-u.starTab.clear(); this.drawSlash(u.starTab,424,206,186,54,14,0x0d0d12);
-u.starTabTxt.setText('星 ★×'+G.stars); u.starTabTxt.setPosition(444,215);
-const b=G.borders||{b1:SC.bordersByType[G.typeKey][0],b2:SC.bordersByType[G.typeKey][1],b3:SC.bordersByType[G.typeKey][2]};
-const out=starOutlook(G.monthPoints,b), mm=meterMax();
-u.meterBar.width=Math.max(4,556*clamp(G.monthPoints/mm,0,1));
+const u=this.ui, cls=SC0.classes[G.cls];
+u.classTxt.setText(cls.name);
+u.classTxt.setColor(cls.id==='D'?'#8f86a3': cls.id==='S'?'#ffc93c':'#f5f2ea');
+u.starTxt.setText('★×'+G.stars);
+const b=G.borders||{b1:SC0.bordersByType[G.typeKey][0],b2:SC0.bordersByType[G.typeKey][1],b3:SC0.bordersByType[G.typeKey][2]};
+const out=starOutlook(G.dayPoints,b), mm=meterMax();
+u.meterBar.width=Math.max(4,288*clamp(G.dayPoints/mm,0,1));
 u.meterBar.fillColor= out>=2?SPEC.COLOR_GOLD : out===1?0x2fdc80 : out===0?0x39aaff : SPEC.COLOR_MAIN;
 this.drawMeterTicks(b);
 const hc=G.holdColor;
-if(hc){ u.holdStar.setTint(hc.color); u.holdStar.setAlpha(1); }
-else { u.holdStar.setTint(0xcccccc); u.holdStar.setAlpha(0.55); }
-u.holdLbl.setText('星 '+(out>=0?'+':'')+out+' 見込み');
-// ボーダー表示は1数値に集約 (UX差分#8): 次のボーダーまでの残りだけを出す (ティックは維持)
-const nextB = G.monthPoints<b.b1? b.b1 : G.monthPoints<b.b2? b.b2 : G.monthPoints<b.b3? b.b3 : null;
-u.meterBandLbl.setText('今月 '+G.monthPoints+'pt　'+(nextB? '次のボーダーまで あと'+(nextB-G.monthPoints)+'pt' : '星+2 確定圏'));
+if(hc){ u.holdStar.setTint(hc.color); u.holdStar.setAlpha(1); } else { u.holdStar.setTint(0xcccccc); u.holdStar.setAlpha(0.55); }
+const nextB = G.dayPoints<b.b1? b.b1 : G.dayPoints<b.b2? b.b2 : G.dayPoints<b.b3? b.b3 : null;
+u.bandLbl.setFontSize(22);
+u.bandLbl.setText(G.dayPoints+'pt ・ 星'+(out>=0?'+':'')+out+'見込み'+(nextB? ' ・ あと'+(nextB-G.dayPoints)+'pt':' ・ 確定圏'));
+this.fitText(u.bandLbl, 308, 16);
 }
 drawMeterTicks(b){
-const u=this.ui, mm=G?meterMax():50;
-u.meterTicks.clear(); u.meterTicks.lineStyle(3,0x0d0d12,0.85);
-[b.b1,b.b2,b.b3].forEach(v=>{ const x=58+556*clamp(v/mm,0,1); u.meterTicks.lineBetween(x,306,x,338); });
+const u=this.ui, mm=G?meterMax():40;
+u.meterTicks.clear(); u.meterTicks.lineStyle(3,0xf5f2ea,0.9);
+[b.b1,b.b2,b.b3].forEach(v=>{ const x=452+288*clamp(v/mm,0,1); u.meterTicks.lineBetween(x,124,x,156); });
 }
 animateMeterTicks(from,to,dur,done){
 const t0=Date.now();
@@ -391,27 +462,32 @@ const ev=this.time.addEvent({delay:30,loop:true,callback:()=>{
 const k=clamp((Date.now()-t0)/dur,0,1);
 const cur={ b1:from.b1+(to.b1-from.b1)*k, b2:from.b2+(to.b2-from.b2)*k, b3:from.b3+(to.b3-from.b3)*k };
 const mm=meterMax(), u=this.ui;
-u.meterTicks.clear(); u.meterTicks.lineStyle(3,0x0d0d12,0.85);
-[cur.b1,cur.b2,cur.b3].forEach(v=>{ const x=58+556*clamp(v/mm,0,1); u.meterTicks.lineBetween(x,306,x,338); });
+u.meterTicks.clear(); u.meterTicks.lineStyle(3,0xf5f2ea,0.9);
+[cur.b1,cur.b2,cur.b3].forEach(v=>{ const x=452+288*clamp(v/mm,0,1); u.meterTicks.lineBetween(x,124,x,156); });
 if(k>=1){ ev.remove(); this.drawMeterTicks(to); if(done) done(); }
 }});
 }
 refreshAbilities(){
-const names=TYPES[G.typeKey].abilities, u=this.ui;
+const names=TYPES[G.typeKey].abilities, icons=TYPES[G.typeKey].icons, u=this.ui;
 u.rows.forEach(r=>r.destroy()); u.rows=[];
 names.forEach((name,i)=>{
-const y=592+i*80, v=G.vals[i];
-const c=this.add.container(0,0).setDepth(4);
+const y=752+i*70, v=G.vals[i], disp=Math.round(v);
+const c=this.add.container(0,0).setDepth(11);
+const chip=this.add.graphics(); chip.fillStyle(0x0d0d12,1); chip.fillRoundedRect(40,y+8,54,54,10);
+chip.lineStyle(2,0x3a2f4d,1); chip.strokeRoundedRect(40,y+8,54,54,10);
+const ic=this.add.image(67,y+35,'icon-'+icons[i]).setDisplaySize(38,38).setTint(specMul(i)>1? SPEC.COLOR_GOLD:0xf5f2ea);
 const tags=[]; if(i===G.strong)tags.push('◎'); if(i===G.weak)tags.push('△'); if(specMul(i)>1)tags.push('特');
-const nm=this.txt(48,y,name+(tags.length?' '+tags.join(''):''),35,SPEC.COLOR_PAPER_CSS);
-const gr=this.txt(306,y,gradeOf(v),44,gradeColor(v),{fontStyle:'bold'});
-const val=this.txt(362,y,String(v),54,SPEC.COLOR_PAPER_CSS,{fontFamily:"'Courier New',monospace",fontStyle:'bold'});
-const reelG=this.add.graphics();
-this.drawSlash(reelG,492,y+2,252,58,14,0x0d0d12,2,0x3a2f4d);
-const reel=this.txt(618,y+6,'―',40,'#8f86a3').setOrigin(0.5,0);
-c.add([nm,gr,val,reelG,reel]); u.rows.push(c);
-c.reel=reel; c.reelG=reelG; c.valTxt=val; c.grTxt=gr; c.rowY=y;
+const nm=this.txt(104,y+16,name+(tags.length?' '+tags.join(''):''),31,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
+const barBg=this.add.rectangle(300,y+26,164,20,0x0d0d12).setOrigin(0,0.5);
+const bar=this.add.rectangle(300,y+26,Math.max(3,164*clamp(v/100,0,1)),20, disp>=70?0x4dd8e6: SPEC.COLOR_MAIN).setOrigin(0,0.5);
+const val=this.txt(478,y+2,String(disp),46,SPEC.COLOR_PAPER_CSS,{fontFamily:"'Courier New',monospace",fontStyle:'bold'});
+const gr=this.txt(592,y+6,gradeOf(v),42,gradeColor(v),{fontStyle:'bold'});
+const reelG=this.add.graphics(); this.drawSlash(reelG,640,y+9,116,52,12,0x0d0d12,2,0x3a2f4d);
+const reel=this.txt(698,y+15,'―',32,'#8f86a3').setOrigin(0.5,0);
+c.add([chip,ic,nm,barBg,bar,val,gr,reelG,reel]); u.rows.push(c);
+c.reel=reel; c.reelG=reelG; c.valTxt=val; c.grTxt=gr; c.bar=bar; c.rowY=y+9; c.iconImg=ic;
 });
+u.totalTxt.setText('総合 '+Math.round(avg()*6));
 }
 clearArea(){ this.ui.area.removeAll(true); }
 wipe(midFn){
@@ -430,9 +506,9 @@ const cont=this.add.container(x,y);
 const sh=this.add.graphics(); sh.fillStyle(0x000000,0.6); sh.fillPoints(this.slashPts(-w/2+10,-h/2+10,w,h,22),true);
 const g=this.add.graphics(); const pts=this.drawSlash(g,-w/2,-h/2,w,h,22, opts.disabled?0x4a4453:color, opts.stroke?3:0, SPEC.COLOR_PAPER);
 const lines=label.split('\n');
-const t=this.txt(0, lines.length>1? -30: -24, lines[0], opts.fontSize||42, opts.textColor||SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
+const t=this.txt(0, lines.length>1? -30: -26, lines[0], opts.fontSize||42, opts.textColor||SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
 cont.add([sh,g,t]);
-if(lines.length>1){ const t2=this.txt(0,26,lines[1],opts.subSize||27,opts.textColor||SPEC.COLOR_PAPER_CSS).setOrigin(0.5,0); cont.add(t2); }
+if(lines.length>1){ const t2=this.txt(0,24,lines[1],opts.subSize||27,opts.textColor||SPEC.COLOR_PAPER_CSS).setOrigin(0.5,0); cont.add(t2); }
 if(!opts.disabled){
 g.setInteractive(new Phaser.Geom.Polygon(pts), Phaser.Geom.Polygon.Contains);
 g.on('pointerdown',()=>{ Snd.ensure(); Snd.press();
@@ -444,20 +520,26 @@ if(opts.onTap) opts.onTap();
 this.ui.area.add(cont);
 return cont;
 }
+mainButton(label,opts={}){ this.setFixedVisible(true); return this.button(W/2,1572,540,132,label,Object.assign({fontSize:46},opts)); }
+choiceButtons(items){ // items: [{label, sub, color, textColor, onTap}] 2〜3個を固定位置に
+this.setFixedVisible(false); // 横並び選択肢と固定サイドボタンの重なりを避ける
+const n=items.length, w= n===2? 352: 240, gap=(W-80-n*w)/(n-1||1);
+items.forEach((it,i)=>{ const x= 40+w/2 + i*(w+gap); this.button(x,1572,w,150,it.label+(it.sub?'\n'+it.sub:''),{color:it.color, textColor:it.textColor, fontSize:it.fontSize||36, subSize:25, onTap:it.onTap}); });
+}
 showWord(str,opts={}){
 const w=this.ui.word;
 const len=[...str].length;
-const size = opts.size || (len<=2? 320: len<=3? 175: len<=5? 120: 84);
+const size = opts.size || (len<=2? 300: len<=3? 170: len<=5? 115: 82);
 w.setFontSize(size); w.setText(str);
 w.setStroke('#0d0d12', Math.round(size*VISUAL.font.strokeRatioHuge));
 w.setColor(opts.color||SPEC.COLOR_PAPER_CSS);
 w.setRotation(Phaser.Math.DegToRad(opts.tilt!=null?opts.tilt:VISUAL.font.tiltHugeDeg));
 const hold=opts.holdMs!=null?opts.holdMs:600;
 const AN=SPEC.MOTION.ANTICIPATION_WORD, OV=SPEC.MOTION.OVERSHOOT_HIT;
-w.setAlpha(0.9); w.setScale(AN.scale); // 予備動作: 60ms 膨らんでから叩きつける (P8)
+w.setAlpha(0.9); w.setScale(AN.scale);
 this.time.delayedCall(AN.ms,()=>{
 w.setAlpha(1); w.setScale(OV.from);
-this.tweens.add({targets:w,scale:OV.over,duration:VISUAL.slam.slamMs,ease:VISUAL.slam.ease}); // 2.6→0.96 (行き過ぎ4%)
+this.tweens.add({targets:w,scale:OV.over,duration:VISUAL.slam.slamMs,ease:VISUAL.slam.ease});
 this.tweens.add({targets:w,scale:1,duration:OV.settleMs,delay:VISUAL.slam.slamMs,ease:'Quart.easeOut'});
 });
 this.tweens.add({targets:w,alpha:0,delay:AN.ms+VISUAL.slam.slamMs+hold,duration:VISUAL.colorTransition.glowDecayMs*0.5});
@@ -483,890 +565,676 @@ const L=this.ui.edgeL,R=this.ui.edgeR; L.fillColor=color; R.fillColor=color;
 let n=0; const ev=this.time.addEvent({delay:VISUAL.intensity.edgeFlash.blinkMs,repeat:(blinks||VISUAL.intensity.edgeFlash.blinks)*2-1,callback:()=>{ const on=(n++%2===0); L.setAlpha(on?0.85:0); R.setAlpha(on?0.85:0); }});
 this.time.delayedCall(VISUAL.intensity.edgeFlash.blinkMs*(blinks||2)*2+40,()=>{ ev.remove(); L.setAlpha(0); R.setAlpha(0); });
 }
-}
-
-// ---------- 画面遷移 (GameScene の続きとして prototype に足す) ----------
-Object.assign(GameScene.prototype, {
+// ---------- 画面遷移 (SPEC.T) ----------
 showTitle(){
-G=null; this.clearArea();
-this.ui.month.setText(''); this.ui.status.setText(''); this.ui.status2.setText('');
-this.ui.rows.forEach(r=>r.destroy()); this.ui.rows=[];
-this.ui.meterRank.setText(''); this.ui.meterRank.setColor('#0d0d12');
-this.ui.meterBar.width=4; this.ui.meterBandLbl.setText('');
-this.ui.holdStar.setTint(0xcccccc); this.ui.holdStar.setAlpha(0.55); this.ui.holdLbl.setText('星 見込み');
-this.ui.starTab.clear(); this.ui.starTabTxt.setText('');
-const desc=this.add.text(W/2,1330,'同年デビュー 120,000人の1人。\n1タップ=1ヶ月、12ヶ月で人生が決まる。\n才能を配って、スタークラスSを目指せ。',{fontFamily:VISUAL.font.family,fontSize:'31px',color:SPEC.COLOR_PAPER_CSS,align:'center',resolution:2,lineSpacing:10}).setOrigin(0.5);
-const q=this.txt(W/2,1470,'どちらの型で生きる？',28,'#b9aec4').setOrigin(0.5);
-this.ui.area.add([desc,q]);
-const inh=loadInherit();
-if(inh>0){ const it=this.txt(W/2,1246,'継承ポイント +'+inh+'（割り振りプールに加算中）',27,SPEC.COLOR_GOLD_CSS,{fontStyle:'bold'}).setOrigin(0.5); this.ui.area.add(it); }
-const sv=loadRunSave();
-if(sv && !sv.finished && sv.month<12){ this.button(W/2,1180,420,84,'つづきから（'+(sv.month+1)+'ヶ月目）',{color:0x4dd8e6, textColor:'#0d0d12', fontSize:32, onTap:()=>location.reload()}); }
-this.button(196,1580,330,120,'実況型\n6能力', {color:SPEC.COLOR_MAIN, onTap:()=>this.showAlloc('talk'), fontSize:44});
-this.button(584,1580,330,120,'歌型\n5能力', {color:0x4dd8e6, textColor:'#0d0d12', onTap:()=>this.showAlloc('song'), fontSize:44});
-},
-// ---- 才能割り振り (パワプロ初期能力決定 × ウマ娘因子) ----
-showAlloc(typeKey){
-if(this._remainBlink){ this._remainBlink.stop(); this._remainBlink=null; }
-this.pendingType=typeKey;
-const n=TYPES[typeKey].abilities.length, pool=allocPool();
-this.alloc=randomAlloc(n,0).map(()=>0); // ゼロから配る
-this.allocPoolTotal=pool;
+if(this.cleanupEvent) this.cleanupEvent();
+this.busy=false; this.clearArea();
+const u=this.ui;
+const cont=this.add.container(0,0); u.area.add(cont);
+const dim=this.add.rectangle(W/2,900,W,1420,0x000000).setAlpha(0.42); cont.add(dim);
+if(this.textures.exists('kv')){ const kv=this.add.image(W/2,760,'kv').setDisplaySize(760,760).setAlpha(0.96); cont.add(kv); }
+else { const t0=this.txt(W/2,420,'配信者人生',118,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0); t0.setStroke('#0d0d12',12); cont.add(t0);
+const t1=this.txt(W/2,548,'スロット',150,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setOrigin(0.5,0); t1.setStroke('#0d0d12',12); cont.add(t1); }
+const head=this.txt(W/2,1180,'STREAMER LIFE SLOT',30,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0); cont.add(head);
+const sub=this.txt(W/2,1222,'90日間の配信生活 ― スタークラス S 到達率 0.3%',31,'#cfc4d8').setOrigin(0.5,0); cont.add(sub);
+const saved=loadRunSave();
+if(saved && !saved.finished && saved.day<TOTAL_DAYS && TYPES[saved.typeKey]){
+this.mainButton('つづきから（'+(saved.day+1)+'日目）',{onTap:()=>{ if(this.tryRestore()) return; }});
+const nb=this.button(W/2,1460,400,84,'はじめから',{color:0x2a2140,fontSize:30,onTap:()=>{ clearRunSave(); this.wipe(()=>this.showAlloc(null)); }});
+} else {
+this.mainButton('はじめる',{onTap:()=>{ this.wipe(()=>this.showAlloc(null)); }});
+}
+if(loadInherit()>0){ const it=this.txt(W/2,1330,'継承ポイント '+loadInherit()+'pt 保有中（才能に+'+loadInherit()+'点）',26,'#ffc93c').setOrigin(0.5,0); cont.add(it); }
+}
+showAlloc(typeKey, alloc){
+this.busy=false; this.clearArea();
+const u=this.ui;
+const pool=allocPool();
+let initAlloc=typeKey? (alloc||randomAlloc(TYPES[typeKey].abilities.length,pool)) : null;
+const draw=(tk,al)=>{
 this.clearArea();
-// T2: 型選択→割り振りはスライド (左→右 280ms、収束・標準)
-this.ui.area.setX(120); this.ui.area.setAlpha(0);
-this.tweens.add({targets:this.ui.area,x:0,alpha:1,duration:SPEC.TRANS.SLIDE_MS,ease:SPEC.MOTION.EASE_OUT_STD.phaser});
-this.ui.rows.forEach(r=>r.destroy()); this.ui.rows=[];
-const panel=this.add.graphics().setDepth(9);
-panel.fillStyle(SPEC.COLOR_MAIN,0.9); panel.fillPoints(this.slashPts(26,526,748,1150,30),true);
-this.drawSlash(panel,16,516,748,1150,30,0x17101f,4,SPEC.COLOR_PAPER);
-this.ui.area.add(panel);
-const head=this.txt(44,540,'TALENT / 才能割り振り',40,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
-const sub=this.txt(44,600,TYPES[typeKey].label+' の能力に合計 '+pool+' 点を配る（1能力 0〜'+window.STAR_CONFIG.alloc.maxPerAbility+'）',26,'#b9aec4');
-const inh=loadInherit();
-const inhTxt= inh>0? this.txt(44,636,'基本12点 + 継承'+inh+'点 = '+pool+'点',25,SPEC.COLOR_GOLD_CSS) : this.txt(44,636,'初期値=配分×2 / 成長倍率=1+0.10×配分',25,'#b9aec4');
-this.ui.allocRemain=this.txt(W-48,544,'',44,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setOrigin(1,0);
-this.ui.area.add([head,sub,inhTxt,this.ui.allocRemain]);
-this.allocRows=[];
-TYPES[typeKey].abilities.forEach((name,i)=>{
-const y=700+i*104;
-const nm=this.txt(48,y,name,37,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
-const ef=this.txt(48,y+48,'',25,'#b9aec4');
-const num=this.txt(596,y+6,'0',58,SPEC.COLOR_PAPER_CSS,{fontFamily:"'Courier New',monospace",fontStyle:'bold'}).setOrigin(0.5,0);
-this.ui.area.add([nm,ef,num]);
-this.allocRows.push({ef,num});
-const mkBtn=(x,label,fn)=>{
-const cont=this.add.container(x,y+34);
-const g=this.add.graphics(); const pts=this.drawSlash(g,-48,-48,UX.TARGET_MIN_PX,UX.TARGET_MIN_PX,16,0x2a2140,3,SPEC.COLOR_PAPER);
-const t=this.txt(0,-30,label,52,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
-cont.add([g,t]); this.ui.area.add(cont);
-g.setInteractive(new Phaser.Geom.Polygon(pts), Phaser.Geom.Polygon.Contains);
-let holdTimer=null, repeatEv=null;
-const stopHold=()=>{ if(holdTimer){ holdTimer.remove(); holdTimer=null; } if(repeatEv){ repeatEv.remove(); repeatEv=null; } };
+const usedPts = al? al.reduce((a,b)=>a+b,0): 0;
+const head=this.txt(44,216,'才能割り振り',56,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
+const sub=this.txt(44,282,'TYPE SELECT — タイプと才能を決める（残り '+Math.max(0,pool-usedPts)+' 点）',26,'#cfc4d8'); sub.setName('allocSub'); u.area.add(sub);
+['talk','song'].forEach((k,i)=>{
+const y=356+i*86, sel=(tk===k);
+const g=this.add.graphics(); this.drawSlash(g,44,y,692,74,16, sel?SPEC.COLOR_MAIN:0x2a2140, 3, SPEC.COLOR_PAPER);
+const t=this.txt(74,y+16,TYPES[k].label+'（能力'+TYPES[k].abilities.length+'種）',36,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
+u.area.add([g,t]);
+g.setInteractive(new Phaser.Geom.Polygon(this.slashPts(44,y,692,74,16)), Phaser.Geom.Polygon.Contains);
+g.on('pointerdown',()=>{ Snd.ensure(); Snd.press(); draw(k, randomAlloc(TYPES[k].abilities.length,pool)); });
+});
+if(!tk){ this.mainButton('タイプを選んでください',{disabled:true}); return; }
+const names=TYPES[tk].abilities;
+names.forEach((name,i)=>{
+const y=556+i*128;
+const g=this.add.graphics(); this.drawSlash(g,44,y,692,112,18,0x17101f,3,SPEC.COLOR_PAPER); u.area.add(g);
+const ic=this.add.image(84,y+56,'icon-'+TYPES[tk].icons[i]).setDisplaySize(52,52).setTint(0xf5f2ea); u.area.add(ic);
+const nm=this.txt(128,y+18,name,37,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(nm);
+const pv=this.txt(128,y+64,'初期値 '+(al[i]*SC0.alloc.initMul)+'　伸び +'+(al[i]*10)+'%',26,'#b9aec4'); u.area.add(pv);
+const val=this.txt(430,y+26,'+'+al[i],56,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(val);
+const minus=this.button(548,y+56,84,84,'−',{color:0x2a2140,fontSize:44,onTap:()=>{ if(al[i]>0){ al[i]--; draw(tk,al); } }});
+const plus=this.button(676,y+56,84,84,'＋',{color:SPEC.COLOR_MAIN,fontSize:44,onTap:()=>{ if(al[i]<SC0.alloc.maxPerAbility && al.reduce((a,b)=>a+b,0)<pool){ al[i]++; draw(tk,al); } }});
+[this.longPress(plus,()=>{ if(al[i]<SC0.alloc.maxPerAbility && al.reduce((a,b)=>a+b,0)<pool){ al[i]++; draw(tk,al); } }),
+this.longPress(minus,()=>{ if(al[i]>0){ al[i]--; draw(tk,al); } })].forEach(ev=>{ if(ev) ev.remove(); });
+minus.setDepth(25); plus.setDepth(25);
+});
+const remain=pool-al.reduce((a,b)=>a+b,0);
+if(remain>0){ const w=this.txt(W/2,556+names.length*128+6,'あと '+remain+' 点 割り振ってください',28,'#ffc93c').setOrigin(0.5,0); u.area.add(w);
+if(Date.now()-(this._allocBlinkT||0)>600){ this._allocBlinkT=Date.now(); }
+this.mainButton('割り振り中…',{disabled:true});
+} else {
+this.mainButton('この才能で始める',{onTap:()=>{ this.wipe(()=>this.startLife(tk,al)); }});
+}
+const reroll=this.button(W/2,1468,320,76,'おまかせ再抽選',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, randomAlloc(names.length,pool)); }});
+const reset=this.button(W/2,1378,320,76,'リセット',{color:0x2a2140,fontSize:28,onTap:()=>{ draw(tk, Array(names.length).fill(0)); }});
+};
+draw(typeKey||null, initAlloc);
+}
+longPress(btn,onFire){
+const holder=btn.list? btn.list[1] : null;
+if(!holder || !holder.on) return null;
+let timer=null, rep=null;
+holder.on('pointerdown',()=>{ const t0=Date.now();
+timer=setTimeout(()=>{ rep=setInterval(()=>{ if(Date.now()-t0>3000){ clearInterval(rep); return; } onFire(); }, UX.LONGPRESS.repeatMs); }, UX.LONGPRESS.delayMs);
+});
+const clear=()=>{ if(timer) clearTimeout(timer); if(rep) clearInterval(rep); timer=null; rep=null; };
+holder.on('pointerup',clear); holder.on('pointerout',clear);
+return { remove:clear };
+}
+showPolicy(){
+this.busy=false; this.clearArea();
+const u=this.ui, mi=monthIdxOf(G.day);
+const head=this.txt(44,216,(mi+1)+'ヶ月目の方針',54,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
+const sub=this.txt(44,282,'MONTHLY POLICY — 効果はこの月だけ。数値で選ぶ',27,'#cfc4d8'); u.area.add(sub);
+const stats=this.txt(44,326,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / フォロワー '+fmt(G.followers)+'人',28,'#ffc93c'); u.area.add(stats);
+DAY.policies.forEach((p,i)=>{
+const y=384+i*248;
+const g=this.add.graphics(); this.drawSlash(g,44,y,692,224,22,0x17101f,3,SPEC.COLOR_PAPER); u.area.add(g);
+const t=this.txt(74,y+18,p.names[G.typeKey],40,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(t);
+const eff=this.txt(74,y+78,p.effectText(G.typeKey),29,'#cfc4d8',{wordWrap:{width:640},lineSpacing:8}); u.area.add(eff);
+const tap=this.txt(74,y+176,'タップで選択',24,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); u.area.add(tap);
+g.setInteractive(new Phaser.Geom.Polygon(this.slashPts(44,y,692,224,22)), Phaser.Geom.Polygon.Contains);
 g.on('pointerdown',()=>{ Snd.ensure(); Snd.press();
-// 押下アニメーションは全ボタン共通 (UX PRESS: 0.93 / 70ms / 復帰200ms)
-this.tweens.add({targets:cont,scale:UX.PRESS.scale,duration:UX.PRESS.downMs,ease:UX.PRESS.easeDown,yoyo:true,hold:0,onComplete:()=>cont.setScale(1)});
-this.tweens.add({targets:cont,scale:1,duration:UX.PRESS.upMs,ease:UX.PRESS.easeUp,delay:UX.PRESS.downMs+5});
-fn();
-// 長押しリピート (UX: 400ms後から90ms間隔)
-stopHold();
-holdTimer=this.time.delayedCall(UX.LONGPRESS.delayMs,()=>{ repeatEv=this.time.addEvent({delay:UX.LONGPRESS.repeatMs,loop:true,callback:()=>{ fn(); }}); });
+G.policies[mi]=p; G.policy=p; saveRun();
+this.log((mi+1)+'ヶ月目の方針: '+p.names[G.typeKey],'#4dd8e6');
+this.dayStart(true);
 });
-g.on('pointerup',stopHold); g.on('pointerout',stopHold);
-};
-mkBtn(478,'−',()=>{ if(this.alloc[i]>0){ this.alloc[i]--; this.refreshAlloc(); } });
-mkBtn(714,'＋',()=>{ if(this.alloc[i]<window.STAR_CONFIG.alloc.maxPerAbility && this.allocRemaining()>0){ this.alloc[i]++; this.refreshAlloc(); } });
 });
-this.allocDecideBtn=this.button(595,1600,320,110,'デビューする',{color:SPEC.COLOR_MAIN, fontSize:40, onTap:()=>{ if(this.allocRemaining()===0) this.startLife(this.pendingType); }});
-this.button(142,1600,190,110,'おまかせ',{color:0x4dd8e6, textColor:'#0d0d12', fontSize:34, onTap:()=>{ this.alloc=randomAlloc(n,this.allocPoolTotal); this.refreshAlloc(); }});
-this.button(348,1600,160,110,'リセット',{color:0x3a2f4d, fontSize:34, onTap:()=>{ this.alloc=this.alloc.map(()=>0); this.refreshAlloc(); }});
-this.button(150,1480,190,84,'型を選び直す',{color:0x3a2f4d, fontSize:28, onTap:()=>this.showTitle()});
-this.refreshAlloc();
-},
-allocRemaining(){ return this.allocPoolTotal - this.alloc.reduce((a,b)=>a+b,0); },
-refreshAlloc(){
-const A=window.STAR_CONFIG.alloc;
-this.ui.allocRemain.setText('残り '+this.allocRemaining());
-this.ui.allocRemain.setColor(this.allocRemaining()===0? SPEC.COLOR_GOLD_CSS : SPEC.COLOR_MAIN_CSS);
-// 配り切っていない間は「残り○点」を 600ms 周期で点滅させる (UX差分#15)
-if(this._remainBlink){ this._remainBlink.stop(); this._remainBlink=null; this.ui.allocRemain.setAlpha(1); }
-if(this.allocRemaining()>0){ this._remainBlink=this.tweens.add({targets:this.ui.allocRemain,alpha:0.3,duration:UX.DISABLED_BLINK_MS/2,yoyo:true,repeat:-1,ease:'Sine.easeInOut'}); }
-this.allocRows.forEach((r,i)=>{
-const a=this.alloc[i];
-r.num.setText(String(a));
-r.ef.setText('初期 +'+(a*A.initMul)+'　成長 +'+Math.round(a*A.growthPerPoint*100)+'%');
-});
-if(this.allocDecideBtn){ const dis=this.allocRemaining()!==0;
-// 決定ボタンの見た目だけ更新 (操作可否は onTap 側でも判定)
-this.allocDecideBtn.setAlpha(dis?0.45:1);
 }
-},
-startLife(typeKey){
-if(this._remainBlink){ this._remainBlink.stop(); this._remainBlink=null; }
-const lifeNo=(G?G.lifeNo:0)+1;
-G=newLife(lifeNo, typeKey, this.alloc||randomAlloc(TYPES[typeKey].abilities.length, allocPool()));
-this.logLines=[];
-this.wipe(()=>{});
-this.refreshAbilities(); this.refreshHeader();
-this.log(TYPES[typeKey].label+'でデビュー。素質は…結果が出るまで分からない。');
-this.monthStart();
-},
-monthStart(restored){
-if(G.month>=12){ this.terminal(); return; }
-this.busy=false; this.clearArea(); this._forkConfirm=null;
-G.monthPoints=0; G.borders=rollBorders(); G.holdColor=null; G.venue=null;
-// 保留変化: 月初に active を抽選 (色はスピン後の見込み帯で決まる)
-G.holdActive = Math.random() < YC.holdChangeImpl.activeRatePerMonth;
-this.refreshHeader();
-// 分かれ道の遅延開示 (選んでから2ヶ月後に数値差が見えてくる)
-if(G.month===7 && G.agency!==null && !G.forkShown){ G.forkShown=true;
-this.log(G.agency? '事務所の効果が見えてきた（伸び×1.20）' : '個人勢の耐性が効いている（荒れ半減）', '#4dd8e6'); }
-if(G.month>0 && Math.random()<0.18){
-G.boostNext=true; G.monthPoints+=4;
-this.log('応援ギフト集中！ +4pt / 伸び×1.6','#ffc93c');
-this.refreshHeader();
+startLife(typeKey, alloc){
+G=newLife((G?G.lifeNo:0)+1, typeKey, alloc);
+G.borders=rollBorders();
+this.comments=[];
+this.ui.status.setVisible(true); this.ui.status2.setVisible(true);
+this.ui.commentHead.setVisible(true); this.ui.abilLabel.setVisible(true); this.ui.totalTxt.setVisible(true);
+this.refreshAbilities(); this.refreshHeader(); this.setChara('normal'); this.setStageBg('room');
+this.log(TYPES[typeKey].label+'で配信生活スタート！（才能は結果で判明）','#4dd8e6');
+if(window.BGM) BGM.start('normal');
+this.showPolicy();
 }
-this.planBetrayal();
-if(G.month===0 && !restored) this.showWord('1ヶ月目',{holdMs:350,size:120}); // T3: 人生の開始は帯+月表示
-if(G.month===CONTENT.forkMonth) this.showFork();
-else if(isVenueMonth(G.month)) this.showVenueChoice();
-else this.showNormalMonth();
-this.addTitleButton();
+// ---------- 日次フロー ----------
+dayStart(restored){
+if(G.day>=TOTAL_DAYS){ this.terminal(); return; }
+G.dayPoints=0; G.rush=false; G.boostNext=false;
+G.betrayalLastDay=false;
+if(!G.borders) G.borders=rollBorders();
+const mi=monthIdxOf(G.day);
+if(G.day%DAY.daysPerMonth===0 && !G.policies[mi]){ G.policy=null; this.refreshHeader(); saveRun(); this.showPolicy(); return; }
+G.policy=G.policies[mi];
+this.refreshHeader(); this.refreshAbilities(); this.setChara('normal'); this.setStageBg('room');
 saveRun();
-},
-// 裏切りの抽選 (月初に計画し月末に解決。前月に起きたら半減、個人勢は小が半減)
-planBetrayal(){
-G.betrayalPlan=null;
-if(!G || G.month<1) return;
-const B=CONTENT.betrayal, half=G.betrayalLastMonth? 0.5: 1;
-if(Math.random() < B.smallRate*half*(G.agency===false? 0.5: 1)) G.betrayalPlan='small';
-if(G.month>=B.midFromMonth && Math.random() < B.midRate*half) G.betrayalPlan='mid';
-if(G.betrayalPlan==='mid' && Math.random() < B.foreshadowRate) this.log(CONTENT.foreshadowLine,'#ff8fa8');
-},
-showVenueChoice(){
-const all=TYPES[G.typeKey].venues;
-let pool=all.filter(v=>!G.usedVenues.includes(v.name));
-if(pool.length<2) pool=all.slice(); // プール枯渇時のみ再出可
-const picks=[]; const pp=pool.slice();
-while(picks.length<2 && pp.length) picks.push(pp.splice(rnd(0,pp.length-1),1)[0]);
-while(picks.length<2) picks.push(all[rnd(0,all.length-1)]);
-G.venueChoices=picks;
-const p=this.txt(W/2,1306,'今月の舞台を選ぶ（主能力が判定に効く）',29,'#b9aec4').setOrigin(0.5);
-this.ui.area.add(p);
-picks.forEach((v,i)=>{
-const x=200+i*380;
-this.button(x,1446,352,148,v.name+'\n'+v.desc,{color:i?0x4dd8e6:SPEC.COLOR_MAIN, textColor:i?'#0d0d12':SPEC.COLOR_PAPER_CSS, fontSize:37, subSize:26, onTap:()=>this.chooseVenue(v)});
-});
-},
-showNormalMonth(){
-const ev=CONTENT.normalEvents[rnd(0,CONTENT.normalEvents.length-1)];
-const p=this.txt(W/2,1330,ev,30,'#b9aec4').setOrigin(0.5);
-this.ui.area.add(p);
-this.showSpinButton();
-},
-showSpinButton(){
-this.button(W/2,1480,480,130,'1ヶ月を回す',{color:SPEC.COLOR_MAIN, fontSize:48, glow:true, onTap:()=>this.spin()});
-},
-addTitleButton(){
-this.button(104,1628,168,64,'タイトルへ',{color:0x3a2f4d, fontSize:24, onTap:()=>{ saveRun(); this.showTitle(); }});
-},
-// 6ヶ月目: 中間審査 + 分かれ道 (重い選択は1回だけ・2段階確定)
+const kind=dayKind(G.day);
+if(kind==='fork' && !G.forkShown){ this.showFork(); return; }
+this.clearArea();
+const dow=dowOf(G.day);
+let label='スピン（'+(G.day+1)+'日目）';
+let sub='';
+if(kind==='giftbattle'){ label='試合の日：スピン'; sub='土曜はギフトバトル'; }
+else if(kind==='ranking'){ label='試合の日：スピン'; sub='土曜はランキング戦'; }
+else if(kind==='stageA'||kind==='stageC'){ label='舞台の日：スピン'; sub='スピンの後に舞台イベント'; }
+if(dow===0 && G.day>0) sub=(sub? sub+' ・ ':'')+'新しい週';
+this.mainButton(sub? label+'\n'+sub : label,{fontSize:40, subSize:24, onTap:()=>this.spin()});
+}
 showFork(){
-const head=this.txt(W/2,1296,'― 6ヶ月目 中間審査 ―',34,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setOrigin(0.5); this.ui.area.add(head);
-const cls=window.STAR_CONFIG.classes[G.cls];
-const fanLine=CONTENT.fansRegular.map(nm=>{ const lv=G.fanLove[nm]||0; const b= lv>=CONTENT.fanLove.badgeVeteran?2: lv>=CONTENT.fanLove.badgeRegular?1:0; return nm+'（'+CONTENT.badges[b]+'）'; }).join(' ');
-const lines=[
-'現在: '+cls.name+' ★×'+G.stars+' / 順位 '+fmt(currentRank())+'位 / フォロワー '+fmt(G.followers)+'人',
-'ライバル: '+G.rivals.map(r=>r.name+' '+fmt(r.followers)).join(' / '),
-'常連: '+fanLine,
-'分かれ道: どちらで残り半年を戦う？'
-];
-lines.forEach((s,i)=>{ const t=this.txt(W/2,1346+i*36,s,25,'#cfc4d8').setOrigin(0.5); this.ui.area.add(t); this.fitText(t, W-56); });
-let sel=null; const btns=[];
-const mk=(x,label,desc,val)=>{
-const b=this.button(x,1530,352,120,label+'\n'+desc,{fontSize:32, subSize:24, color:0x3a2f4d, onTap:()=>{
-sel=val; btns.forEach(bb=>bb.setAlpha(0.55)); b.setAlpha(1);
-if(!this._forkConfirm){ this._forkConfirm=this.button(W/2,1642,320,72,'これでいく',{color:SPEC.COLOR_MAIN, fontSize:32, onTap:()=>{
-if(sel===null) return; G.agency=sel;
-this.log(sel? '事務所と契約（伸び×1.20・舞台は厳しく）' : '個人勢でいく（伸びは並・荒れに強い）','#ffc93c');
-this.clearArea(); this.refreshHeader(); this.showSpinButton(); this.addTitleButton();
-}}); }
-}});
-btns.push(b); return b;
-};
-mk(200,'事務所に入る','伸び×1.20／舞台は厳しく',true);
-mk(580,'個人勢でいく','伸びは並／荒れに強い',false);
-},
-chooseVenue(v){
-if(this.busy) return;
-G.venue=v; G.usedVenues.push(v.name); this.clearArea();
-const p=this.txt(W/2,1330,'舞台: '+v.name+'（'+v.desc+'）',32,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5);
-this.ui.area.add(p);
-this.showSpinButton();
-},
-// ---------- スピン本体 ----------
+G.forkShown=true;
+this.clearArea(); this.busy=false;
+const u=this.ui;
+const head=this.txt(44,216,'45日目 ― 分かれ道',52,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
+const sub=this.txt(44,282,'FORK — 中間審査も兼ねる。今の実力で事務所の目に留まるか',27,'#cfc4d8'); u.area.add(sub);
+const mid=this.txt(44,336,'現在: クラス'+SC0.classes[G.cls].short+' / 星 '+G.stars+' / 順位 '+fmt(currentRank())+'位',29,'#ffc93c'); u.area.add(mid);
+const cards=[
+{title:'事務所に所属する', body:'舞台の成功率が上がり、伸び ×1.20。\n審査あり: 実力が足りないと\n舞台の報酬が下がる。', key:'agency'},
+{title:'個人勢で続ける', body:'伸びはそのまま。裏切りの痛みが\n半分になり、大バズの取り分は\n全部自分のもの。', key:'solo'}];
+cards.forEach((c,i)=>{
+const y=420+i*300;
+const g=this.add.graphics(); this.drawSlash(g,44,y,692,272,22,0x17101f,3,SPEC.COLOR_PAPER); u.area.add(g);
+const t=this.txt(74,y+20,c.title,42,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(t);
+const b=this.txt(74,y+86,c.body,30,'#cfc4d8',{lineSpacing:10}); u.area.add(b);
+g.setInteractive(new Phaser.Geom.Polygon(this.slashPts(44,y,692,272,22)), Phaser.Geom.Polygon.Contains);
+g.on('pointerdown',()=>{ Snd.ensure(); Snd.press();
+G.agency = c.key==='agency';
+this.log(G.agency? '事務所所属を選んだ（伸び×1.20・舞台の審査あり）':'個人勢で続ける（裏切り半減）','#4dd8e6');
+this.dayStart(true);
+});
+});
+}
+// ---------- スピン (日次) ----------
 spin(){
-if(this.busy) return; this.busy=true; this.seqStart=Date.now(); Snd.ensure(); this.clearArea();
-const n=G.vals.length, m=G.month;
-let rushEvent=null;
-if(G.rush>0){ if(Math.random()<0.60 && G.rush<4){ G.rush++; rushEvent='keep'; } else { G.rush=0; rushEvent='end'; } }
-else if(Math.random()*100 < RUSH_IN[m][G.gtype]){ G.rush=1; rushEvent='in'; }
-const inRush=G.rush>0; if(inRush) G.rushMonths++;
-const boost=G.boostNext; G.boostNext=false;
-const freeze = Math.random() < YC.freezeRatePerLife;
+this.busy=true; this.seqStart=Date.now(); this._skipping=false;
+this.clearArea(); this.refreshHeader();
+const u=this.ui;
+if(!G.rush){
+const t=TYPE_P.indexOf(G.gtype), rate=RUSH_IN[clamp(Math.round((G.day+1)/7.5)-1,0,11)][t]/100/7.5;
+if(Math.random()<rate){ G.rush=true; G.rushDays++;
+this.showWord('バズ期RUSH',{size:110,color:'#ffe14a',holdMs:SPEC.T.RUSH_WORD.inMs-300});
+Snd.rushIn(); this.stageFlicker(true);
+this.log('バズ期RUSH突入！（金・虹が出やすく／継続率60%）','#ffc93c');
+}
+}
+if(window.BGM) BGM.setMode(G.rush? 'battle':'normal');
+const n=G.vals.length, mi=monthIdxOf(G.day);
+const mm = STAGE[clamp(Math.round((G.day+1)/7.5)-1,0,11)] * TAL_M[G.talent] * (G.rush?1.6:1) * (G.agency? CONTENT.fork.agencyMul:1)
+* ((G.policy && G.policy.id==='steady')? DAY.policies[3].growthMul : 1);
 const tiers=[], gains=[];
 for(let i=0;i<n;i++){
-let mm=TAL_M[G.talent]*STAGE[m]*(inRush?1.6:1)*(boost?1.6:1)*(i===G.strong?1.25:i===G.weak?0.8:1)*(G.vals[i]>=85?0.6:G.vals[i]>=70?0.8:1)*(1+window.STAR_CONFIG.alloc.growthPerPoint*G.alloc[i])*specMul(i)*(G.agency && m>=CONTENT.forkMonth? CONTENT.fork.agencyMul: 1);
-mm=Math.min(mm, TAL_M[G.talent]*2.0);
-const w=BASE.map((b,k)=>b*Math.pow(mm,k));
-const t=pickW(w); tiers.push(t);
-gains.push(t===0?0:LO[t]+Math.floor(Math.random()*(HI[t]-LO[t]+1)));
+let w=BASE.map((b,k)=>b*Math.pow(mm,k));
+if(i===G.strong) w=w.map(x=>x*1.5); if(i===G.weak) w=w.map(x=>x*0.6);
+if(G.boostNext) w=w.map((x,k)=>x*(1+0.35*k));
+let tier=pickW(w);
+let genreMul=1;
+if(G.policy && G.policy.id==='genre' && G.policy.genreAbil[G.typeKey].includes(i)) genreMul=DAY.policies[0].genreMul;
+const gain=(LO[tier]+Math.random()*(HI[tier]-LO[tier]))*(1+0.10*G.alloc[i])*specMul(i)*genreMul*DAY.gainScale;
+tiers.push(tier); gains.push(gain);
 }
-if(freeze){ for(let i=0;i<n;i++){ tiers[i]=6; gains[i]=15; } G.freezeSeen=true; }
-let reviveIdx=-1; const shown=gains.slice();
-if(!freeze && tiers.includes(6) && Math.random()<YC.reviveRateWhenRainbowMonth){
-const idxs=tiers.map((t,i)=>t===6?i:-1).filter(i=>i>=0);
-reviveIdx=idxs[rnd(0,idxs.length-1)]; shown[reviveIdx]=0;
-}
-const shownTiers=tiers.map((t,i)=> i===reviveIdx?0:t);
-const bestShown=Math.max(...shownTiers);
-if(bestShown>G.bestTierSeen) G.bestTierSeen=bestShown;
-if(bestShown>=6 && G.venue) G.bestRainbowVenue=G.venue.name;
-G.lastBestShown=bestShown;
-G.monthLegendary = freeze || reviveIdx>=0;
-const yoko=yokokuLevel(bestShown);
-const goldPlus = bestShown>=5;
-G.lastSpin={tiers,gains,shown,reviveIdx,freeze};
-const bloom=!freeze && tiers.every(t=>t>=4); if(bloom) G.bloomSeen=true;
-// パチスロ予告の抽選 (結果は変えない。演出だけを決める)
-const suStage = freeze? 0 : sampleSUStage(goldPlus, yoko, G.typeKey); // フリーズ時は専用シーケンスが予告を兼ねる
-const crowd = !freeze && yoko>=5 && Math.random()<YC.crowdRateWhenGoldYokoku;
-const cutinRoll = Math.random();
-const cutin = !freeze && (goldPlus? cutinRoll<YC.cutinSampling.whenGoldPlus : cutinRoll<YC.cutinSampling.whenNot);
-const cutinRed = cutin && Math.random() < (goldPlus? YC.cutinSampling.redTelopWhenGoldPlus : YC.cutinSampling.redTelopWhenNot);
-const gekiatsu = !freeze && (goldPlus? Math.random()<YC.gekiatsuSampling.whenGoldPlus : Math.random()<YC.gekiatsuSampling.whenNot);
+G.boostNext=false;
+const best=Math.max(...tiers);
+let revivePending=false, freezePending=false;
+const dayScale=1/7.5;
+if(best===6 && Math.random()<DAY.reviveRatePerRainbowDay){ revivePending=true; }
+else if(Math.random()<DAY.freezeRatePerDay){ freezePending=true; }
+const yoko=yokokuLevel(best);
+const goldPlus=tiers.some(t=>t>=5);
+const suStage=sampleSUStage(goldPlus, yoko, G.typeKey);
+const crowd = yoko>=5 && Math.random()<YC.crowdRateWhenGoldYokoku;
+const cutinRoll=Math.random();
+const cutin = goldPlus? cutinRoll<YC.cutinSampling.whenGoldPlus : cutinRoll<YC.cutinSampling.whenNot;
+const cutinType = cutin? (Math.random() < (goldPlus? YC.cutinSampling.redTelopWhenGoldPlus : YC.cutinSampling.redTelopWhenNot)? 'red':'normal') : null;
+const geki = goldPlus? Math.random()<YC.gekiatsuSampling.whenGoldPlus : Math.random()<YC.gekiatsuSampling.whenNot;
 const btnGrade = yoko>=6? 'bigChance' : yoko>=5? 'chance' : yoko>=4? 'normal' : null;
-const chanceBtn = !freeze && btnGrade && Math.random() < YC.chanceButton[btnGrade].appearanceRate;
-G.yokokuPlan={suStage,crowd,cutin,cutinRed,gekiatsu,chanceBtn,btnGrade,yoko};
-{ // VENUE_BUDGET_MS の実装参照化 (UX差分#17): 見積りが予算超過なら群→カットインの順に間引く
-const plan=G.yokokuPlan;
-let est = 3200 + suStage*VISUAL.su.stepIntervalMs
-+ (plan.cutin? VISUAL.cutin.timeMs+VISUAL.cutin.slideMs+180: 0)
-+ (plan.chanceBtn? VISUAL.chanceButton.windowMs+300: 0)
-+ (plan.crowd? VISUAL.crowd.traverseMs+500: 0)
-+ (plan.gekiatsu? 1700: 0);
-while(est>SPEC.T.VENUE_BUDGET_MS){
-if(plan.crowd){ plan.crowd=false; est-=VISUAL.crowd.traverseMs+500; }
-else if(plan.cutin){ plan.cutin=false; est-=VISUAL.cutin.timeMs+VISUAL.cutin.slideMs+180; }
-else break;
+const chanceBtn = !!btnGrade && Math.random() < YC.chanceButton[btnGrade].appearanceRate;
+const spinData={tiers,gains,yoko,suStage,crowd,cutin,cutinType,geki,goldPlus,revivePending,freezePending,best,chanceBtn,btnGrade};
+this.spinState=spinData;
+this.presentYokoku(spinData, ()=>this.spinVisual(spinData));
 }
+spinVisual(sd){
+const u=this.ui, tiers=sd.tiers, gains=sd.gains;
+const n=tiers.length;
+// 保留変化 (星アイコンの色変化): 見込み段階ごとの色分布で決まる (YC.holdChangeImpl)
+if(Math.random() < YC.holdChangeImpl.activeRatePerMonth/7.5){
+const out = starOutlook(G.dayPoints, G.borders);
+const dist = YC.holdChangeImpl.byOutlook[String(out)] || YC.holdChangeImpl.byOutlook['0'];
+const cmap = { green:3, red:4, gold:5, rainbow:6 };
+let u2=Math.random(), picked=null;
+for(const k of Object.keys(dist)){ u2-=dist[k]; if(u2<0){ picked=k; break; } }
+if(picked && cmap[picked]!=null){ G.holdColor={ tier:cmap[picked], color:TIER_COLORS[cmap[picked]] }; this.refreshMeter(); }
 }
-
-const begin=()=>{
-if(rushEvent==='in'){ Snd.rushIn(); this.showWord('バズ期RUSH',{holdMs:SPEC.T.RUSH_WORD.inMs-300,color:'#ffe14a'}); this.log('バズ期RUSH突入！ 金と虹が出やすくなる','#ffc93c'); }
-if(rushEvent==='keep') this.log('バズ期RUSH継続（継続率60%）','#ffc93c');
-if(rushEvent==='end') this.log('バズ期RUSH終了');
-this.refreshHeader();
-this.presentYokoku(yoko, ()=>this.stopReels(tiers,shown,reviveIdx,freeze,bloom));
+let idx=0;
+const stepFn=()=>{
+if(idx>=n){ this.time.delayedCall(80,()=>this.stopPhase(sd)); return; }
+const i=idx++;
+const row=u.rows[i]; if(!row){ stepFn(); return; }
+row.reel.setText('▽'); row.reel.setColor('#f5f2ea');
+const reelInt=this.time.addEvent({delay:40,loop:true,callback:()=>{ row.reel.setText('+'+rnd(0,20)); Snd.tick(); }});
+const dur=SPEC.T.REEL_SPIN_CYCLE + i*SPEC.T.STOP_GAP_LOW;
+this.time.delayedCall(dur,()=>{ reelInt.remove(); this.stopOne(i, tiers[i], gains[i]); stepFn(); });
 };
-if(freeze){ this.freezeSeq(begin); } else begin();
-},
-// 色予告 + SU + (群/カットイン/チャンスボタン) の提示。終わったら done()
-presentYokoku(yoko, done){
-const plan=G.yokokuPlan;
-let wait = yoko>=4? SPEC.T.YOKOKU_WAIT_HIGH : SPEC.T.YOKOKU_WAIT_LOW;
-if(yoko>0){
-Snd.yokoku(yoko);
-if(yoko===6){ this.flashFrameRainbow(); }
-else { this.flashFrame(TIER_COLORS[yoko]); }
-if(yoko>=4) this.log((yoko===5?'金':'赤')+'予告！ …でも確定ではない','#ffc93c');
-if(yoko>=5) this.flashWhite(SPEC.FLASH_ALPHA.gold, 220);
+stepFn();
 }
-if(plan.gekiatsu){ this.showPatternBand(); this.log('ネオンピンクの柄…激アツの気配！','#ff2e9a'); wait=Math.max(wait,700); }
-const steps=[];
-steps.push(cb=>this.time.delayedCall(wait,cb));
-if(plan.suStage>0) steps.push(cb=>this.playSU(plan.suStage, yoko, cb));
-if(plan.cutin) steps.push(cb=>this.playCutin(plan.cutinRed, cb));
-if(plan.chanceBtn) steps.push(cb=>this.playChanceButton(plan.btnGrade, cb));
-if(plan.crowd) this.playCrowd(yoko>=6);
-let i=0; const next=()=>{ if(i>=steps.length){ done(); return; } steps[i++](next); };
-next();
-},
-flashFrame(color){
-let n=0; const ev=this.time.addEvent({delay:160,repeat:3,callback:()=>{
-const on=(n++%2===0);
-this.ui.frameG.clear();
-if(on){ const pts=this.slashPts(16,516,748,566,30); this.ui.frameG.lineStyle(7,color,0.95); this.ui.frameG.strokePoints(pts,true); }
+stopOne(i,tier,gain){
+const u=this.ui, row=u.rows[i];
+const disp=Math.round(gain);
+row.reel.setText('+'+disp);
+row.reel.setColor(tier===6?'#ffffff':css(TIER_COLORS[tier]));
+this.drawSlash(row.reelG,640,row.rowY,116,52,12, tier>=4? TIER_COLORS[tier]:0x0d0d12, tier>=4?3:2, tier>=4?SPEC.COLOR_PAPER:0x3a2f4d);
+Snd.stop(tier,i);
+if(tier>=4){ vib(tier===6? SPEC.VIB.RAINBOW : tier===5? SPEC.VIB.GOLD : SPEC.VIB.RED); this.cameras.main.shake(VISUAL.shake.small.ms, VISUAL.shake.small.ampPx/780); }
+if(tier===6){ this.ring(row.x+698,row.y+row.rowY+26,VISUAL.rings.rainbow[1],0xffffff); }
+if(tier>=5) this.burst(row.x+698,row.y+row.rowY+26, tier===6? 10:5, tier===6? RAINBOW: GOLDS);
+const from=G.vals[i]; G.vals[i]+=gain;
+const t0=Date.now(), dur=220;
+const ev=this.time.addEvent({delay:30,loop:true,callback:()=>{
+const k=clamp((Date.now()-t0)/dur,0,1), v=from+(G.vals[i]-from)*k;
+row.valTxt.setText(String(Math.round(v)));
+row.bar.width=Math.max(3,164*clamp(v/100,0,1));
+if(k>=1){ ev.remove(); row.valTxt.setText(String(Math.round(G.vals[i]))); row.grTxt.setText(gradeOf(G.vals[i])); row.grTxt.setColor(gradeColor(G.vals[i])); }
 }});
-this.time.delayedCall(160*4+80,()=>{ ev.remove(); this.ui.frameG.clear(); });
-},
-flashFrameRainbow(){
-let i=0; const ev=this.time.addEvent({delay:110,repeat:10,callback:()=>{
-this.ui.frameG.clear(); const pts=this.slashPts(16,516,748,566,30);
-this.ui.frameG.lineStyle(7,RAINBOW[i++%RAINBOW.length],0.95); this.ui.frameG.strokePoints(pts,true);
+if(gain>=2){ row.iconImg.setTint(SPEC.COLOR_GOLD); this.time.delayedCall(600,()=>row.iconImg.setTint(specMul(i)>1?SPEC.COLOR_GOLD:0xf5f2ea)); }
+}
+stopPhase(sd){
+const totalEl=this.ui.totalTxt;
+const fromAvg=parseInt((totalEl.text.match(/\d+/)||['0'])[0],10);
+const toAvg=Math.round(avg()*6);
+const t0=Date.now(), dur=SPEC.T.COUNTUP_TIME;
+Snd.tone(440,0.05,'square',-24);
+const ev=this.time.addEvent({delay:33,loop:true,callback:()=>{
+const k=clamp((Date.now()-t0)/dur,0,1), v=Math.round(fromAvg+(toAvg-fromAvg)*k);
+totalEl.setText('総合 '+v);
+if(k>0 && k<1 && Math.random()<0.6) Snd.countTick(Math.floor(k*10));
+if(k>=1){ ev.remove(); }
 }});
-this.time.delayedCall(1300,()=>{ ev.remove(); this.ui.frameG.clear(); });
-},
-showPatternBand(){
-const band=this.add.image(W/2,806,'pattern').setDisplaySize(W,300).setDepth(38).setAlpha(0);
-band.setCrop(0,0,360,300);
-this.ui.fx.add(band);
-this.tweens.add({targets:band,alpha:0.85,duration:160});
-this.tweens.add({targets:band,alpha:0,delay:1500,duration:SPEC.T.GLOW_DECAY_MS,onComplete:()=>band.destroy()});
-},
-// SU: 1段につき1チャンネルだけ変える (数→色→サイズ→質感→格)
-playSU(stage, yoko, done){
+if(sd.freezePending){ this.time.delayedCall(dur+120,()=>this.freezeSeq(sd)); return; }
+if(sd.revivePending){ this.time.delayedCall(dur+120,()=>this.reviveSetup(sd)); return; }
+this.afterReels(sd);
+}
+presentYokoku(sd, done){
+const u=this.ui;
+const frameFlash=(color,dur)=>{ const g=u.frameG; g.clear(); this.drawSlash(g,8,196,764,496,24,null,10,color);
+this.tweens.add({targets:g,alpha:0,duration:dur,onComplete:()=>{ g.clear(); g.setAlpha(1); }}); };
+const runSU=(stage,cb)=>{
+if(stage<=0){ cb(); return; }
 const V=VISUAL.su;
-const cont=this.add.container(0,0).setDepth(42); this.ui.fx.add(cont);
-const bandG=this.add.graphics(); const star=this.add.image(70,806,'star').setDisplaySize(V.iconSizePx,V.iconSizePx).setTint(0x8f86a3).setAlpha(0.9);
-const lbl=this.txt(120,772,'SU',44,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
-const phrase=this.txt(150,812,'',34,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'});
-cont.add([bandG,star,lbl,phrase]);
-const phrases=['','','兆しが見える','ざわつく空気','熱を帯びてきた','全てが噛み合う'];
-let step=0;
-const drawBand=(widthRatio,color,glow)=>{
-bandG.clear();
-const bw=W*widthRatio, bh=V.bandHeightPx;
-if(glow) VISUAL.glow.gold.forEach(L=>{ bandG.fillStyle(color,0.16); bandG.fillPoints(this.slashPts(-L,806-bh/2-L,bw+L*2,bh+L*2,20),true); });
-bandG.fillStyle(0x0d0d12,0.88); bandG.fillPoints(this.slashPts(0,806-bh/2,bw,bh,20),true);
-bandG.lineStyle(4,color,1); bandG.strokePoints(this.slashPts(0,806-bh/2,bw,bh,20),true);
-};
-const advance=()=>{
-step++;
-if(step>stage){ this.tweens.add({targets:cont,alpha:0,delay:260,duration:200,onComplete:()=>{ cont.destroy(); done(); }}); return; }
-Snd.tick();
-if(step>=4) vib(SPEC.VIB.SU_UP);
-if(step===1){ star.setTint(0xf5f2ea); star.setScale(0.9); this.tweens.add({targets:star,scale:1.15,duration:150,yoyo:true}); lbl.setText('SU1'); drawBand(VISUAL.occupancy.icon,0xf5f2ea,false); }
-if(step===2){ star.setTint(0x2fdc80); lbl.setText('SU2'); drawBand(VISUAL.occupancy.icon,0x2fdc80,false); }
-if(step===3){ lbl.setText('SU3'); phrase.setText(phrases[3]); drawBand(VISUAL.occupancy.cutS,0xff3b52,false); }
-if(step===4){ star.setTint(0xff3b52); lbl.setText('SU4'); phrase.setText(phrases[4]); drawBand(VISUAL.occupancy.cutL,0xff3b52,true); }
-if(step===5){ lbl.setText('SU5'); phrase.setText(phrases[5]);
-// 全画面化は暗転を経由する
-this.ui.dark.setAlpha(0.85);
-this.time.delayedCall(VISUAL.occupancy.fullViaBlackoutMs,()=>{ this.tweens.add({targets:this.ui.dark,alpha:0,duration:200}); });
-if(yoko>=6){ let k=0; const ev=this.time.addEvent({delay:100,repeat:7,callback:()=>{ drawBand(1.0,RAINBOW[k++%RAINBOW.length],true); }}); }
-else { const pat=this.add.image(W/2,806,'pattern').setDisplaySize(W,220).setAlpha(0.5); cont.addAt(pat,0); drawBand(1.0,SPEC.COLOR_MAIN,true); }
-star.setTint(yoko>=6? 0xffe14a : SPEC.COLOR_MAIN);
+const labels={1:'いつも通り',2:'ざわつく気配',3:'ざわ…ざわ…',4:'ざわざわざわ！',5:'異様なざわつき'};
+const counts={1:0,2:6,3:12,4:20,5:28};
+const texts=[];
+for(let i=0;i<counts[stage];i++){
+const t=this.txt(rnd(40,560), rnd(230,640), CROWD_WORDS[rnd(0,CROWD_WORDS.length-1)], rnd(24,36), '#f5f2ea',{fontStyle:'bold'});
+t.setDepth(55); t.setAlpha(0.85); u.fx.add(t); texts.push(t);
+this.tweens.add({targets:t,y:t.y-40,alpha:0,duration:rnd(700,1200),delay:rnd(0,300)});
 }
-this.time.delayedCall(V.stepIntervalMs,advance);
+if(stage>=2){ const w=this.txt(W/2,300,labels[stage], stage>=4?64:44, stage>=4?'#ffc93c':'#f5f2ea',{fontStyle:'bold'}).setOrigin(0.5,0).setDepth(56);
+w.setStroke('#0d0d12',8); u.fx.add(w);
+this.tweens.add({targets:w,alpha:0,duration:900,delay:700,onComplete:()=>w.destroy()}); }
+Snd.yokoku(Math.min(5,stage+1));
+this.time.delayedCall(400+stage*V.stepIntervalMs,()=>{ texts.forEach(t=>t.destroy()); cb(); });
 };
-advance();
-},
-// 次回予告風カットイン: 大きな文字が斜めに切り込む
-playCutin(red, done){
+const runCutin=(type,cb)=>{
 const V=VISUAL.cutin;
-const cont=this.add.container(0,0).setDepth(43); this.ui.fx.add(cont);
 const bh=H*V.bandHeightRatio;
+const cont=this.add.container(0,0).setDepth(57); u.fx.add(cont);
 const g=this.add.graphics();
-g.fillStyle(red?0xff3b52:0x0d0d12,0.96); g.fillPoints(this.slashPts(-40,806-bh/2,W+80,bh,40),true);
-g.lineStyle(4,SPEC.COLOR_PAPER,1); g.strokePoints(this.slashPts(-40,806-bh/2,W+80,bh,40),true);
-const mainTxt = G.venue? G.venue.name : '運命の1ヶ月';
-const t=this.txt(W/2,770,mainTxt,66,SPEC.COLOR_PAPER_CSS,{fontFamily:VISUAL.font.familyMincho,fontStyle:'bold'}).setOrigin(0.5);
+g.fillStyle(type==='red'?0xff3b52:0x0d0d12,0.96); g.fillPoints(this.slashPts(-40,444-bh/2,W+80,bh,40),true);
+g.lineStyle(4,SPEC.COLOR_PAPER,1); g.strokePoints(this.slashPts(-40,444-bh/2,W+80,bh,40),true);
+const mainTxt = type==='red'? '今、魅せるとき' : V.texts[rnd(0,V.texts.length-1)];
+const t=this.txt(W/2,444-42,mainTxt,64,SPEC.COLOR_PAPER_CSS,{fontFamily:VISUAL.font.familyMincho,fontStyle:'bold'}).setOrigin(0.5);
 t.setRotation(Phaser.Math.DegToRad(VISUAL.font.tiltBandDeg));
-const sub=this.txt(W/2,856, red? '― 次回予告・赤 ―' : '― 次回予告 ―',30, red? SPEC.COLOR_PAPER_CSS : SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setOrigin(0.5);
-cont.add([g,t,sub]);
-cont.setX(-W);
+const sub=this.txt(W/2,444+58, type==='red'?'― 次回予告・赤 ―':'― 次回予告 ―',30, type==='red'? SPEC.COLOR_PAPER_CSS : SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}).setOrigin(0.5);
+cont.add([g,t,sub]); cont.setX(-W);
 Snd.gold();
 this.tweens.add({targets:cont,x:0,duration:V.slideMs,ease:'Cubic.easeOut'});
 this.cameras.main.shake(VISUAL.shake.xl.ms, VISUAL.shake.xl.ampPx/780);
-this.time.delayedCall(V.timeMs,()=>{ this.tweens.add({targets:cont,x:W,duration:180,ease:'Cubic.easeIn',onComplete:()=>{ cont.destroy(); done(); }}); });
-},
-// 群予告: コメントが下→上へ画面を埋める
-playCrowd(golden){
+this.time.delayedCall(V.timeMs,()=>{ this.tweens.add({targets:cont,x:W,duration:180,ease:'Cubic.easeIn',onComplete:()=>{ cont.destroy(); cb(); }}); });
+};
+const runCrowd=(cb)=>{
 const V=VISUAL.crowd;
+const golden = sd.yoko>=6;
 const count=Math.round(rnd(V.count[0],V.count[1]) * (golden? V.goldCountMul:1));
 for(let i=0;i<count;i++){
 const word=CROWD_WORDS[rnd(0,CROWD_WORDS.length-1)];
 const isGold=golden && Math.random()<0.3;
 const t=this.txt(rnd(20,W-140), H+rnd(0,300), word, V.itemFontPx, isGold? SPEC.COLOR_GOLD_CSS : (Math.random()<0.4? SPEC.COLOR_MAIN_CSS : SPEC.COLOR_PAPER_CSS),{fontStyle:'bold'});
-t.setBackgroundColor('rgba(13,13,18,0.65)'); t.setPadding(10,4,10,4);
-this.ui.fx.add(t);
+t.setBackgroundColor('rgba(13,13,18,0.65)'); t.setPadding(10,4,10,4); t.setDepth(56);
+u.fx.add(t);
 this.tweens.add({targets:t,y:-80,duration:V.traverseMs*(0.85+Math.random()*0.3),delay:Math.random()*500,ease:'Linear',onComplete:()=>t.destroy()});
 }
-},
-// チャンスボタン: 押しても結果は変わらない (パチスロの約束)。演出だけ1段盛れる
-playChanceButton(grade, done){
-const V=VISUAL.chanceButton;
-this.skipLocked=true; // ボタン表示中はスキップで飛ばさない
-const cont=this.add.container(W/2,1150).setDepth(55);
+Snd.fanfare();
+this.time.delayedCall(V.traverseMs+500,cb);
+};
+const runChance=(cb)=>{
+if(!sd.chanceBtn){ cb(); return; }
+const V=VISUAL.chanceButton, grade=sd.btnGrade;
+this.skipLocked=true; // ボタン表示中はスキップで飛ばさない (UX)
+const cont=this.add.container(W/2,612).setDepth(58); u.fx.add(cont);
 const g=this.add.graphics();
-VISUAL.glow.gold.forEach(L=>{ g.fillStyle(SPEC.COLOR_MAIN,0.15); g.fillPoints(this.slashPts(-V.sizePx/2-L,-75-L,V.sizePx+L*2,150+L*2,24),true); });
 const pts=this.drawSlash(g,-V.sizePx/2,-75,V.sizePx,150,24,SPEC.COLOR_MAIN,4,SPEC.COLOR_PAPER);
-const t=this.txt(0,-44, grade==='bigChance'? '押せ！！' : '押せ！', V.fontPx, SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
+const t=this.txt(0,-44, grade==='bigChance'? '押せ！！':'押せ！', V.fontPx, SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5,0);
 cont.add([g,t]);
 const pulse=this.tweens.add({targets:cont,scale:1.06,duration:V.pulseMs,yoyo:true,repeat:-1,ease:'Sine.easeInOut'});
 let resolved=false;
 const finish=(pressed)=>{
 if(resolved) return; resolved=true; this.skipLocked=false; pulse.stop();
-if(pressed){ vib(SPEC.VIB.BUTTON);
-if(Math.random()<YC.chanceButton.pressBoostRate){ // 演出専用パラメータ (当否に関与しない)
-this.flashWhite(0.5,200); this.burst(W/2,806,40,GOLDS); Snd.gold();
-this.showWord('熱い！',{holdMs:300,size:110});
+if(pressed){ Snd.press(); vib(SPEC.VIB.BUTTON);
+if(Math.random()<YC.chanceButton.pressBoostRate){ // 演出専用パラメータ (当否には関与しない)
+this.flashWhite(0.5,200); this.burst(W/2,612,40,GOLDS); Snd.gold(); this.showWord('熱い！',{holdMs:300,size:110}); }
 }
-}
-this.tweens.add({targets:cont,alpha:0,scale:0.8,duration:160,onComplete:()=>{ cont.destroy(); done(); }});
+this.tweens.add({targets:cont,alpha:0,scale:0.8,duration:160,onComplete:()=>{ cont.destroy(); cb(); }});
 };
 g.setInteractive(new Phaser.Geom.Polygon(pts), Phaser.Geom.Polygon.Contains);
 g.on('pointerdown',()=>finish(true));
 this.time.delayedCall(V.windowMs,()=>finish(false));
+};
+const seq=[];
+if(sd.yoko>=2) seq.push(cb=>{ Snd.yokoku(sd.yoko); frameFlash(TIER_COLORS[sd.yoko], 900);
+if(sd.yoko>=4){ this.showWord(sd.yoko===6?'虹の予感':'熱い予感！',{size:sd.yoko===6?110:92,color:sd.yoko===6?'#ffffff':css(TIER_COLORS[sd.yoko]),holdMs:520}); }
+this.time.delayedCall(650,cb); });
+seq.push(cb=>runSU(sd.suStage,cb));
+if(sd.crowd) seq.push(cb=>runCrowd(cb));
+else if(sd.cutin) seq.push(cb=>runCutin(sd.cutinType,cb));
+if(sd.geki) seq.push(cb=>{ const pt=this.add.tileSprite(W/2,444,W,496,'pattern').setAlpha(0).setDepth(6); u.fx.add(pt);
+this.tweens.add({targets:pt,alpha:0.85,duration:150});
+this.showWord('激アツ柄！',{size:96,color:SPEC.COLOR_MAIN_CSS,holdMs:420});
+Snd.yokoku(5); this.time.delayedCall(800,()=>{ this.tweens.add({targets:pt,alpha:0,duration:250,onComplete:()=>pt.destroy()}); cb(); }); });
+seq.push(cb=>runChance(cb));
+let i=0; const next=()=>{ if(i>=seq.length){ done(); return; } const f=seq[i++]; f(next); };
+next();
 }
-});
-
-Object.assign(GameScene.prototype, {
-freezeSeq(next){
-const F=SPEC.T.FREEZE_SEQ;
-// 回転650ms → 電源落ち+黒+停止1700ms (無音) → 爆発 → 余韻2400ms (RE §4.3 / P3)
-this.ui.rows.forEach(r=>{ r.reel.setText('+'+rnd(0,20)); });
-this.time.delayedCall(F.spinMs,()=>{
-Snd.cut(); // 以後、静止部は無音 (信号としての無音はここだけ)
-this.skipLocked=true; // スキップ不可区間 (UX SKIP_LOCKED_SLOTS: freeze-still)
-this.tweens.add({targets:this.ui.dark,duration:60,alpha:1});
+freezeSeq(sd){
+const F=SPEC.T.FREEZE_SEQ, u=this.ui;
+// 回転 → 電源落ち+黒+停止1700ms (無音が信号) → 爆発 → 余韻 (RE §4.3 / SPEC.T.FREEZE_SEQ)
+Snd.cut();
+BGM.duckSilence(true);
+this.skipLocked=true;
+this.tweens.add({targets:u.dark,duration:60,alpha:1});
 this.time.delayedCall(F.stillMs,()=>{
 this.skipLocked=false;
-this.ui.dark.setAlpha(0); Snd.boom();
-this.flashWhite(SPEC.FLASH_ALPHA.white,260);
-this.cameras.main.shake(VISUAL.shake.xl.ms, VISUAL.shake.xl.ampPx/780);
-this.showWord('覚醒',{color:'#ffe14a',holdMs:900});
-this.burst(W/2,700,VISUAL.particles.burst.rainbow,RAINBOW,1.2);
-this.ring(W/2,700,VISUAL.rings.rainbow[0],0xffe14a); this.ring(W/2,700,VISUAL.rings.rainbow[1],0x3dc8ff,110);
-this.log('配信停止→伝説の切り抜きで大バズ！ 全能力+15','#ffc93c');
-this.time.delayedCall(F.afterglowMs,next);
+G.freezeSeen=true;
+const gain=DAY.freezeGain;
+G.vals=G.vals.map(v=>v+gain);
+this.refreshAbilities();
+u.dark.setAlpha(0);
+BGM.duckSilence(false);
+this.time.delayedCall(F.boomDelayMs,()=>{
+Snd.boom();
+this.flashWhite(SPEC.FLASH_ALPHA.white, 300);
+this.cameras.main.shake(VISUAL.shake.xl.ms, VISUAL.shake.xl.ampPx/780*1.6);
+vib(SPEC.VIB.REVIVE_BOOM);
+this.burst(W/2,444,140,RAINBOW,1.6);
+this.ring(W/2,444,VISUAL.rings.rainbow[0],0xffffff);
+this.showWord('フリーズ',{size:170,holdMs:900});
 });
+this.setChara('buzz'); this.stageFlicker(true);
+this.log('フリーズ発生！ 全能力 +'+gain+'（伝説級）','#ffc93c');
+this.time.delayedCall(F.afterglowMs,()=>this.afterReels(sd,true));
 });
-},
-stopReels(tiers,shown,reviveIdx,freeze,bloom){
-const n=tiers.length;
-const order=tiers.map((t,i)=>i).sort((a,b)=>tiers[a]-tiers[b]);
-let delay=200;
-order.forEach((idx,pos)=>{
-const t=tiers[idx];
-const isReach = t>=5 && pos>=n-2;
-const spinDur = isReach? (t===6? SPEC.T.REACH_RAINBOW : SPEC.T.REACH_GOLD) : SPEC.T.REEL_SPIN_CYCLE + pos*40;
-const row=this.ui.rows[idx];
-const oldGrade=gradeOf(G.vals[idx]);
-const iv=this.time.addEvent({delay:isReach? SPEC.T.SPIN_TICK_INTERVAL_REACH : SPEC.T.SPIN_TICK_INTERVAL, loop:true, callback:()=>{
-row.reel.setText('+'+rnd(0,20)); row.reel.setColor('#8f86a3'); if(Math.random()<0.3) Snd.tick();
-}});
-this.time.delayedCall(delay+spinDur,()=>{
-iv.remove();
-Snd.stop(t,pos);
-const shownColor = t===0? SPEC.COLOR_PAPER_CSS : '#0d0d12'; // セル地と同色にならないよう濃色で載せる
-row.reel.setText('+'+shown[idx]); row.reel.setColor(shownColor);
-// セルの地: ティア色ベタ (虹は金地+虹リングで表す。通常UIに虹面は使わない)
-const cellFill = t===6? SPEC.COLOR_GOLD : TIER_COLORS[t];
-row.reelG.clear(); this.drawSlash(row.reelG,492,row.rowY+2,252,58,14,cellFill,2,0x0d0d12);
-row.reel.setScale(VISUAL.slam.fromScale*0.55, SPEC.MOTION.SQUASH_REEL.scaleY[0]);
-this.tweens.add({targets:row.reel,scaleX:1,scaleY:1,duration:SPEC.MOTION.EASE_LAND.ms,ease:SPEC.MOTION.EASE_LAND.phaser}); // 着地バウンド340ms (実測) + スカッシュ＆ストレッチ (P8)
-if(t>=3){ const bc = t===3?VISUAL.particles.burst.green : t===4?VISUAL.particles.burst.red : t===5?VISUAL.particles.burst.gold : VISUAL.particles.burst.rainbow;
-this.burst(618,row.rowY+30,bc, t===6?RAINBOW: t===5?GOLDS: [TIER_COLORS[t],0xffffff]); }
-if(t===4){ this.cameras.main.shake(VISUAL.shake.small.ms, VISUAL.shake.small.ampPx/780); vib(SPEC.VIB.RED); this.ring(618,row.rowY+30,VISUAL.rings.red[0],0xff3b52); }
-if(t===5){ this.cameras.main.shake(VISUAL.shake.mid.ms, VISUAL.shake.mid.ampPx/780); vib(SPEC.VIB.GOLD); this.edgeFlash(0xffc93c,2); this.ring(618,row.rowY+30,VISUAL.rings.gold[0],0xffc93c); }
-if(t===6){ this.cameras.main.shake(VISUAL.shake.xl.ms, VISUAL.shake.xl.ampPx/780); vib(SPEC.VIB.RAINBOW); this.edgeFlash(0xffe14a,2);
-this.ring(618,row.rowY+30,VISUAL.rings.rainbow[0],0xffe14a); this.ring(618,row.rowY+30,VISUAL.rings.rainbow[1],0x3dc8ff,110); }
-if(idx!==reviveIdx){ G.vals[idx]=Math.min(100, G.vals[idx]+shown[idx]); }
-row.valTxt.setText(String(G.vals[idx]));
-const ng=gradeOf(G.vals[idx]);
-row.grTxt.setText(ng); row.grTxt.setColor(gradeColor(G.vals[idx]));
-if(ng!==oldGrade && G.vals[idx]>0 && shown[idx]>0){ // グレードアップの星
-Snd.gradeUp(idx); this.burst(330,row.rowY+30,VISUAL.particles.gradeUpStars,[0xffffff,SPEC.COLOR_GOLD]);
-row.grTxt.setScale(1.5); this.tweens.add({targets:row.grTxt,scale:1,duration:220,ease:'Back.easeOut'});
 }
-});
-const gap = t<=3? SPEC.T.STOP_GAP_LOW : t===4? SPEC.T.STOP_AFTER_RED : t===5? SPEC.T.STOP_AFTER_GOLD : SPEC.T.STOP_AFTER_RAINBOW;
-const hitstop = t===6? SPEC.T.HITSTOP.rainbow : t===5? SPEC.T.HITSTOP.gold : SPEC.T.HITSTOP.normal;
-delay += spinDur + gap + hitstop;
-});
-this.time.delayedCall(delay+150,()=>{
-if(reviveIdx>=0){ this.reviveSeq(reviveIdx,()=>this.afterReels(bloom)); }
-else this.afterReels(bloom);
-});
-},
-reviveSeq(idx,done){
-const row=this.ui.rows[idx], R=SPEC.T.REVIVE_SEQ;
-// フリッカー520 → プツン560 → 暗転無音1350 → 爆発 → 表示2300 (RE §4.3 / P3)
-let c=0; const fl=this.time.addEvent({delay:120,loop:true,callback:()=>{ row.reel.setAlpha(c++%2?0.25:1); }});
+reviveSetup(sd){
+const n=G.vals.length;
+const ri=sd.tiers.indexOf(6);
+if(ri<0){ this.afterReels(sd); return; }
+G.vals[ri]-=sd.gains[ri];
+const row=this.ui.rows[ri];
+if(row){ row.reel.setText('+0'); row.reel.setColor('#8f86a3'); }
+this.refreshAbilities();
+this.time.delayedCall(300,()=>this.reviveSeq(sd,ri));
+}
+reviveSeq(sd,ri){
+const R=SPEC.T.REVIVE_SEQ, u=this.ui;
+// フリッカー520 → プツン560 → 暗転無音1350 → 爆発 → 表示 (RE §4.3 / SPEC.T.REVIVE_SEQ)
+this.setChara('sad');
+for(let i=0;i<3;i++) this.time.delayedCall(i*(R.flickerMs/3),()=>{ u.dark.setAlpha(i%2?0.5:0.15); });
 this.time.delayedCall(R.flickerMs,()=>{
-fl.remove(); row.reel.setAlpha(1); Snd.cut();
+Snd.cut(); BGM.duckSilence(true);
 this.time.delayedCall(R.cutMs,()=>{
-this.skipLocked=true; // スキップ不可区間 (UX SKIP_LOCKED_SLOTS: revive-dark)
-this.tweens.add({targets:this.ui.dark,duration:80,alpha:1});
-this.time.delayedCall(R.darkMs,()=>{ // 暗転部は無音 (信号としての無音はここだけ)
+this.skipLocked=true;
+this.tweens.add({targets:u.dark,duration:80,alpha:1});
+this.time.delayedCall(R.darkMs,()=>{
 this.skipLocked=false;
-this.ui.dark.setAlpha(0); Snd.boom(); vib(SPEC.VIB.REVIVE_BOOM);
-this.flashWhite(SPEC.FLASH_ALPHA.white,300);
-this.cameras.main.shake(350,0.012);
-const real=G.lastSpin.gains[idx];
-row.reel.setText('+'+real); row.reel.setColor('#0d0d12');
-row.reelG.clear(); this.drawSlash(row.reelG,492,row.rowY+2,252,58,14,SPEC.COLOR_GOLD,2,0x0d0d12);
-G.vals[idx]=Math.min(100,G.vals[idx]+real);
-row.valTxt.setText(String(G.vals[idx])); row.grTxt.setText(gradeOf(G.vals[idx])); row.grTxt.setColor(gradeColor(G.vals[idx]));
-const P=VISUAL.particles.revive;
-this.burst(W/2,700,P.main,RAINBOW,1.3); this.burst(W/2,700,P.sub,GOLDS,1.6);
-this.burst(W/2,500,P.stars,[0xffffff,SPEC.COLOR_GOLD]);
-SPEC.REVIVE_PARTICLES.ringDelays.forEach((d,i)=>this.ring(W/2,700,520-i*100,RAINBOW[i%RAINBOW.length],d));
-this.showWord('復活',{color:'#ffe14a',holdMs:1000});
 G.reviveCount++;
-this.log('終わったと思ったのに…復活！ '+TYPES[G.typeKey].abilities[idx]+' +'+real,'#ffc93c');
-this.time.delayedCall(R.displayMs-1300,done);
+const gain=sd.gains[ri];
+G.vals[ri]+=gain;
+this.refreshAbilities();
+u.dark.setAlpha(0);
+BGM.duckSilence(false);
+Snd.boom();
+this.flashWhite(SPEC.FLASH_ALPHA.white, 300);
+this.cameras.main.shake(VISUAL.shake.xl.ms, VISUAL.shake.xl.ampPx/780*1.6);
+vib(SPEC.VIB.REVIVE_BOOM);
+this.burst(W/2,444,240,RAINBOW,1.5);
+[0,110,220].forEach((d,i)=>this.ring(W/2,444, i===0? VISUAL.rings.rainbow[0]:VISUAL.rings.rainbow[1], RAINBOW[i%7], d));
+this.showWord('復活',{size:200,holdMs:900});
+this.setChara('buzz'); this.stageFlicker(true);
+this.log('復活！ 虹が戻ってきた','#ffc93c');
+this.showComments('rainbow');
+this.time.delayedCall(R.displayMs-1300,()=>this.afterReels(sd,true));
 });
 });
 });
-},
-afterReels(bloom){
-const gained=G.lastSpin.gains.reduce((a,b)=>a+b,0);
-const outBefore=starOutlook(G.monthPoints, G.borders);
-G.monthPoints += gained;
-// メーターのキラキラ + ボーダー跨ぎの光と跳ね
-const spk=Math.min(VISUAL.particles.meterSparkle.maxAlive, Math.round(gained*VISUAL.particles.meterSparkle.perPoint));
-if(spk>0) this.ui.meterSpark.emitParticleAt(58+556*clamp(G.monthPoints/meterMax(),0,1), 322, spk);
-const outMid=starOutlook(G.monthPoints, G.borders);
-if(outMid>outBefore){ this.flashWhite(0.35,180); this.tweens.add({targets:this.ui.meterBar,scaleY:1.5,duration:120,yoyo:true}); Snd.gold(); }
-// 保留変化: 最終ボーダー更新の前に、見込み帯で星アイコンの色を決める
-this.applyHoldColor(outMid);
-G.borders=rollBorders();
-const outAfter=starOutlook(G.monthPoints, G.borders);
-if(outAfter!==outMid){
-this.log('ボーダー更新: 同期の伸びでボーダーが動いた（星 '+(outAfter>=0?'+':'')+outAfter+' 見込み）', outAfter>outMid?'#ffc93c':'#ff8fa8');
 }
+afterReels(sd, legendary){
+if(this.stageFlicker && !G.rush) this.stageFlicker(false);
+let pts=Math.round(sd.gains.reduce((a,b)=>a+b,0)*DAY.ptMul);
+if(Math.random()<DAY.giftInterruptRate){ pts+=DAY.giftInterruptPt; Snd.gift(2); this.log('応援ギフトが届いた +'+DAY.giftInterruptPt+'pt','#ffc93c'); }
+if(G.policy && G.policy.id==='regulars') pts=Math.round(pts*DAY.policies[1].meterMul);
+G.dayPoints+=pts;
 this.refreshMeter();
-if(bloom){ this.showWord('全開花',{holdMs:SPEC.T.BLOOM_TIME_MS-400,color:'#ffe14a'}); this.burst(W/2,700,150,GOLDS); G.followers=Math.round(G.followers*1.1)+20; this.log('全開花！ 全能力が赤以上に揃った','#ffc93c'); }
-if(G.month===CONTENT.finalMonth && G.bestTierSeen>=5 && (G.lastBestShown||0)<G.bestTierSeen){
-// 最終スピンは演出格の下限保証 (数値は水増ししない。見せ方だけ人生最高の月に揃える)
-this.playCrowd(G.bestTierSeen>=6);
-this.showWord(G.bestTierSeen>=6? '伝説の最終月':'熱い最終月',{holdMs:500,size:110});
-}
-// 総合カウントアップ (P3: 520ms easeOutCubic + 仕上げポップ)
-const total=Math.round(avg()*6);
-const totalTxt=this.txt(W/2,1300,'総合 0',96,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold',fontFamily:"'Courier New',monospace"}).setOrigin(0.5);
-this.ui.area.add(totalTxt);
-const cnt={v:0}; let lastTick=0;
-this.tweens.add({targets:cnt,v:total,duration:SPEC.T.COUNTUP_TIME,ease:'Cubic.easeOut',
-onUpdate:()=>{ const cur=Math.round(cnt.v); totalTxt.setText('総合 '+cur);
-const k=total? cur/total:1; if(k-lastTick>=0.125){ lastTick=k; Snd.countTick(k); } },
-onComplete:()=>{ totalTxt.setText('総合 '+total);
-this.tweens.add({targets:totalTxt,scale:1.18,duration:110,yoyo:true,ease:'Quad.easeOut'});
-this.time.delayedCall(240,()=>{ if(G.venue) this.venueJudge(); else this.normalJudge(); }); }});
-this.refreshMeter();
-},
-// 保留変化の色決定 (yokoku-config holdChangeImpl)
-applyHoldColor(outlook){
-if(!G.holdActive) return;
-const table=YC.holdChangeImpl.byOutlook[String(outlook)];
-if(!table) return;
-let u=Math.random(), chosen=null;
-for(const key of Object.keys(table)){ u-=table[key]; if(u<0){ chosen=key; break; } }
-if(!chosen || chosen==='none') return;
-if(chosen==='rainbow' && G.monthPoints < G.borders.b3 + YC.holdChangeImpl.rainbowMinMarginPt) chosen='gold';
-if(Math.random()<YC.holdChangeImpl.noiseDowngrade){ // 信頼度調整のノイズ (一段下げ)
-chosen = chosen==='rainbow'? 'gold' : chosen==='gold'? 'red' : chosen==='red'? 'green' : 'none';
-if(chosen==='none') return;
-}
-const def=YC.holdChange.colors.find(c=>c.id===chosen);
-if(def) G.holdColor={ id:chosen, color: def.color<0? 0xffe14a : def.color };
-},
-venueJudge(){
-const v=G.venue, mainIdx=v.main, mental=G.vals[MENTAL_IDX[G.typeKey]];
-const tier=G.lastSpin.tiers[mainIdx];
-const perf=G.vals[mainIdx] + tier*3 + gauss()*4;
-const FT=CONTENT.fork, gT=G.agency? FT.agencyGreat: FT.great, oT=G.agency? FT.agencyGood: FT.good;
-let result, dF=0, vpts=0;
-if(perf>=gT){ result='大成功'; G.venueBonus+=5; vpts=6; dF=Math.round(G.followers*0.08)+30; if(G.midBetrayalSeen) G.recovered=true; }
-else if(perf>=oT){ result='成功'; G.venueBonus+=2; vpts=3; dF=Math.round(G.followers*0.03)+10; }
-else if(perf>=FT.ok){ result='無事'; vpts=1; dF=3; }
-else { result='不発'; dF=-Math.round(G.followers*0.02); if(dF===0) dF=0; }
-const finish=()=>{
-G.monthPoints+=vpts; this.refreshMeter();
-G.followers=Math.max(1,G.followers+dF);
-G.venueLog.push(v.name+':'+result);
-this.log(result+'（主能力 '+TYPES[G.typeKey].abilities[mainIdx]+'） フォロワー '+(dF>=0?'+':'')+fmt(dF), result==='大成功'?'#ffc93c':result==='不発'?'#ff8fa8':SPEC.COLOR_PAPER_CSS);
-if(result==='大成功') Snd.good(); if(result==='不発') Snd.bad();
-// 特殊能力 (金特相当): 好結果の時に主能力へ永続バフ。最大2個
-const SC=window.STAR_CONFIG;
-const rate = result==='大成功'? SC.spec.rateOnGreat : result==='成功'? SC.spec.rateOnGood : 0;
-if(rate>0 && G.specBuffs.length<SC.spec.max && !G.specBuffs.some(b=>b.idx===mainIdx) && Math.random()<rate){
-const name=SC.spec.names[G.typeKey][mainIdx];
-G.specBuffs.push({idx:mainIdx, name});
-this.showSpecToast(name, TYPES[G.typeKey].abilities[mainIdx]);
-}
-this.monthEndSteps();
+if(sd.best>=4) this.setChara(sd.best>=6?'buzz':'joy');
+else if(sd.best<=1) this.setChara('sad');
+const kind=dayKind(G.day);
+const cont=()=>{
+if(kind==='giftbattle'||kind==='ranking') this.matchEvent(kind);
+else if(kind==='stageA'||kind==='stageC') this.stageEvent(kind);
+else this.settleDay();
 };
-if(result==='不発'){
-const chance=clamp(mental/220,0.05,0.5);
-if(Math.random()<chance){
-this.tweens.add({targets:this.ui.dark,duration:80,alpha:0.85});
-this.time.delayedCall(650,()=>{
-this.ui.dark.setAlpha(0); this.flashWhite(0.4,200);
-this.showWord('復活',{holdMs:400});
-result='復活'; G.venueBonus+=1; vpts=2; dF=Math.round(G.followers*0.02); G.reviveCount++;
-this.log('メンタルで立て直した！ 会場が復活に転じた','#ffc93c');
-this.time.delayedCall(500,finish);
+if(kind==='normal'||kind==='fork'){ cont(); return; }
+this.clearArea();
+this.busy=false;
+this.mainButton('イベントへ進む',{onTap:()=>{ this.busy=true; cont(); }});
+}
+
+// ---------- 夜の確定 (日次メーター判定) ----------
+settleDay(){
+this.busy=true; this.seqStart=Date.now(); this._skipping=false;
+this.clearArea();
+this.resolveBetrayal();
+this.showComments(null);
+this.updateRivals();
+this.checkMilestones();
+const from=G.borders;
+const to=rollBorders();
+this.time.delayedCall(260,()=>{
+this.log('ボーダー最終更新（今夜の予告）','#cfc4d8');
+this.animateMeterTicks(from,to,300,()=>{
+G.borders=to;
+let delta=starOutlook(G.dayPoints,to);
+if(delta<0 && G.policy && G.policy.id==='steady' && Math.random()<DAY.policies[3].starGuardRate){
+delta=0; this.log('地盤固めが効いた ― 星は減らなかった','#4dd8e6');
+}
+G.stars=Math.max(0,G.stars+delta);
+G.starHistory.push(delta); G.starTrail.push(G.stars);
+const oldCls=G.cls; G.cls=starClassOf(G.stars);
+if(delta>0) Snd.starPlus(); else if(delta<0) Snd.starMinus();
+this.refreshMeter();
+const endDay=()=>{
+if(G.rush){
+if(Math.random()<0.6){ this.log('バズ期RUSH継続！（継続率60%）','#ffc93c'); }
+else { G.rush=false; this.stageFlicker(false); if(window.BGM) BGM.setMode('normal'); this.log('バズ期RUSH終了'); }
+}
+G.day++;
+this.busy=false;
+if(G.day>=TOTAL_DAYS){ this.terminal(); return; }
+this.dayStart();
+};
+if(G.cls>oldCls){ this.classFx(true,endDay); }
+else if(G.cls<oldCls){ this.classFx(false,endDay); }
+else this.time.delayedCall(300,endDay);
 });
+});
+}
+classFx(up,done){
+const cls=SC0.classes[G.cls];
+if(up){
+Snd.fanfare();
+this.showWord(cls.short+'クラス昇格！',{size:104,color:'#ffc93c',holdMs:700});
+const pt=this.add.tileSprite(W/2,444,W,496,'pattern').setAlpha(0).setDepth(6); this.ui.fx.add(pt);
+this.tweens.add({targets:pt,alpha:0.7,duration:200});
+this.burst(W/2,444,60,GOLDS,1.2);
+this.setChara('joy');
+this.time.delayedCall(1100,()=>{ this.tweens.add({targets:pt,alpha:0,duration:300,onComplete:()=>pt.destroy()}); if(done)done(); });
+} else {
+Snd.bad();
+this.showWord('クラス降格…',{size:88,color:'#8f86a3',holdMs:600});
+this.setChara('sad');
+this.time.delayedCall(800,()=>{ if(done)done(); });
+}
+}
+resolveBetrayal(){
+if(G.betrayalLastDay) return;
+const B=DAY.betrayal;
+const rateMul = (G.policy && G.policy.id==='buzz')? DAY.policies[2].betrayalRateMul : 1;
+let happened=null;
+if(G.day>=B.midFromDay && !G.midBetrayalSeen && Math.random()<B.midRate*rateMul){ happened='mid'; G.midBetrayalSeen=true; }
+else if(Math.random()<B.smallRate*rateMul){ happened='small'; }
+if(happened){
+G.betrayalSeen=true; G.betrayalLastDay=true;
+const foreshadow = G.betrayalPlan==='foreshadow';
+if(foreshadow) G.betrayalPlan=null;
+let lossRate = happened==='mid'? B.midLoss[0]+Math.random()*(B.midLoss[1]-B.midLoss[0]) : B.smallLoss[0]+Math.random()*(B.smallLoss[1]-B.smallLoss[0]);
+if(G.policy && G.policy.id==='regulars') lossRate*=DAY.policies[1].betrayalMul;
+if(!G.agency) lossRate*=CONTENT.fork.soloBetrayalMul;
+const loss=Math.floor(G.followers*lossRate);
+G.followers=Math.max(1,G.followers-loss);
+Snd.bad(); this.setChara('sad');
+this.log('裏切り発生（'+(happened==='mid'?'大':'小')+'）: フォロワー -'+fmt(loss)+'人'+(foreshadow?'（予兆どおり）':''),'#ff3b52');
+if(Math.random()<0.7) this.pushComment('face-fan', CONTENT.defenseWords[rnd(0,CONTENT.defenseWords.length-1)], '#4dd8e6');
 return;
 }
+if(!G.buzzSeen && Math.random()<B.buzzRate*((G.policy && G.policy.id==='buzz')? DAY.policies[2].buzzMul : 1)){
+G.buzzSeen=true;
+const gainRate=B.buzzGain[0]+Math.random()*(B.buzzGain[1]-B.buzzGain[0]);
+const gain=Math.floor(G.followers*gainRate)+10;
+G.followers+=gain; G.venueBonus+=Math.round(gain*0.3);
+Snd.rainbow(); this.setChara('buzz');
+this.log('大バズ！ フォロワー +'+fmt(gain)+'人','#ffc93c');
+return;
 }
-this.time.delayedCall(400,finish);
-},
-// 通常月: 舞台判定の代わりに、最良ティア連動の小さいフォロワー増だけ
-normalJudge(){
-const best=G.lastBestShown||0;
-const rate=CONTENT.normalFollowerRate[best]||0.005;
-const dF=Math.max(1, Math.round(G.followers*rate))+rnd(0,2);
-G.followers+=dF;
-this.log('フォロワー +'+fmt(dF)+'（地道な伸び）');
-this.refreshHeader();
-this.monthEndSteps();
-},
-// 月末共通チェーン: 裏切り解決 → コメント → ライバル → 節目 → 月末確定
-monthEndSteps(){
-this.resolveBetrayal(()=>{
-this.showComments();
-this.updateRivals();
-this.checkMilestones(()=>this.endMonth());
-});
-},
-// 裏切りの階段 (内容仕様 第2章): 能力は下げない。人気指標 (フォロワー/立場) だけ
-resolveBetrayal(done){
-let delay=0;
-const B=CONTENT.betrayal;
-if(Math.random()<B.buzzRate){ // 正の大裏切り: 切り抜き大バズ
-const dF=Math.round(G.followers*(B.buzzGain[0]+Math.random()*(B.buzzGain[1]-B.buzzGain[0])));
-G.followers+=dF; G.buzzSeen=true;
-if(G.midBetrayalSeen) G.recovered=true;
-this.showWord('大バズ',{holdMs:500,size:130,color:'#ffe14a'});
-this.log('切り抜きが大バズ！ フォロワー +'+fmt(dF),'#ffc93c');
-delay=700;
+if(Math.random()<B.foreshadowRate && !G.betrayalPlan){ G.betrayalPlan='foreshadow'; this.pushComment('face-fan', CONTENT.foreshadowLine, '#b9aec4'); }
 }
-const plan=G.betrayalPlan; G.betrayalPlan=null;
-G.betrayalLastMonth=!!plan;
-if(plan){
-G.betrayalSeen=true;
-const mental=G.vals[MENTAL_IDX[G.typeKey]];
-if(plan==='small'){
-const loss=Math.max(1, Math.round(G.followers*(B.smallLoss[0]+Math.random()*(B.smallLoss[1]-B.smallLoss[0]))));
-G.followers=Math.max(1,G.followers-loss);
-this.log('コメントが少し荒れた… -'+fmt(loss),'#ff8fa8');
-} else {
-let loss=Math.round(G.followers*(B.midLoss[0]+Math.random()*(B.midLoss[1]-B.midLoss[0])));
-let saved=false;
-if(Math.random()<clamp(mental/220,0.05,0.5)){ loss=Math.round(loss/2); saved=true; }
-G.followers=Math.max(1,G.followers-loss);
-G.roleShift=Math.max(-2,G.roleShift-1); G.midBetrayalSeen=true;
-this.showWord('炎上',{holdMs:400,size:130,color:'#ff8fa8'});
-this.log((saved?'メンタルで半減。':'炎上… ')+'フォロワー -'+fmt(loss)+' / 立場低下','#ff8fa8');
-delay=Math.max(delay,800);
-}
-this.refreshHeader();
-}
-this.time.delayedCall(delay,done);
-},
-// コメント反応 (内容仕様 第3章): 本数はティア連動、温度は約85%一致
-showComments(){
-const best=G.lastBestShown||0;
-let range=CONTENT.commentCount.normal, temp= best<=3?1: best===4?2: 3;
-if(G.monthLegendary) range=CONTENT.commentCount.legendary;
-else if(best>=6 || G.month===CONTENT.forkMonth || G.month===CONTENT.finalMonth) range=CONTENT.commentCount.rainbow;
-else if(best>=5) range=CONTENT.commentCount.gold;
-let t=temp; const r=Math.random();
-if(best<=3 && r<0.10) t=2; // 低ティアでも10%は沸く (常連の優しさ)
-else if(r<0.15) t=clamp(temp+(Math.random()<0.5?-1:1),0,3);
-const count=Math.min(rnd(range[0],range[1]),14); // 同時表示の上限側で間引く
-for(let i=0;i<count;i++){
-const who=Math.random(); let name;
-if(who<0.40) name=CONTENT.fansRegular[rnd(0,CONTENT.fansRegular.length-1)];
-else if(who<0.65) name=CONTENT.fansQuasi[rnd(0,CONTENT.fansQuasi.length-1)];
-else name=CONTENT.fansOther[rnd(0,CONTENT.fansOther.length-1)];
-const isRegular=CONTENT.fansRegular.includes(name);
-if(isRegular) G.fanLove[name]=(G.fanLove[name]||0)+CONTENT.fanLove.comment+(G.venue? CONTENT.fanLove.venue:0);
-const word=CONTENT.commentWords[t][rnd(0,CONTENT.commentWords[t].length-1)];
-const ct=this.txt(rnd(450,590), 1210+rnd(0,90), name+'：'+word, 24, isRegular? SPEC.COLOR_GOLD_CSS : '#cfc4d8');
-this.ui.fx.add(ct);
-this.tweens.add({targets:ct,y:ct.y-120,alpha:0,duration:rnd(2500,4000),delay:300+i*220,onComplete:()=>ct.destroy()});
-}
-if(G.betrayalLastMonth){ // 裏切り月は常連の擁護コメントを1本保証し、応援度+15
-const nm=CONTENT.fansRegular[rnd(0,CONTENT.fansRegular.length-1)];
-G.fanLove[nm]=(G.fanLove[nm]||0)+CONTENT.fanLove.defend;
-const dt=this.txt(450,1150,nm+'：'+CONTENT.defenseWords[rnd(0,CONTENT.defenseWords.length-1)],24,SPEC.COLOR_GOLD_CSS);
-this.ui.fx.add(dt);
-this.tweens.add({targets:dt,y:1020,alpha:0,duration:3600,delay:500,onComplete:()=>dt.destroy()});
-}
-},
-// ライバル (内容仕様 第4章): 月ごとに成長し、抜き/抜かれを名前で出す
 updateRivals(){
-const relBefore=G.rivals.map(r=>G.followers>=r.followers);
-G.rivals.forEach(r=>{ r.followers=Math.max(1, Math.round(r.followers*(r.growth[0]+Math.random()*(r.growth[1]-r.growth[0])))); });
-G.rivals.forEach((r,i)=>{
-const nowAbove=G.followers>=r.followers;
-if(!relBefore[i] && nowAbove) this.log('ライバル「'+r.name+'」を抜いた！','#ffc93c');
-else if(relBefore[i] && !nowAbove) this.log('「'+r.name+'」に抜かれた…','#ff8fa8');
+G.rivals.forEach(r=>{ const g=r.growth[0]+Math.random()*(r.growth[1]-r.growth[0]); r.followers=Math.round(r.followers*Math.pow(g,DAY.gainScale)); });
+}
+checkMilestones(){
+MILESTONES.forEach(m=>{
+if(G.followers>=m && !G.milestonesHit.has(m)){
+G.milestonesHit.add(m);
+G.boostNext=true;
+Snd.gold();
+this.log('フォロワー'+fmt(m)+'人突破！ 次の日ブースト','#ffc93c');
+this.pushComment('face-fan','フォロワー'+fmt(m)+'人おめでとう！','#ffc93c');
+}
 });
-if(G.month===CONTENT.finalMonth) G.rivalPassedAtFinal=G.rivals.some((r,i)=>!relBefore[i] && G.followers>=r.followers);
-},
-showSpecToast(name, abilityName){
-Snd.gold(); vib(SPEC.VIB.GOLD);
-const cont=this.add.container(W/2,1080).setDepth(46);
-const g=this.add.graphics();
-g.fillStyle(SPEC.COLOR_GOLD,1); g.fillPoints(this.slashPts(-330,-52,660,104,20),true);
-const t=this.txt(0,-34,'特殊能力獲得！ '+name,40,'#0d0d12',{fontStyle:'bold'}).setOrigin(0.5,0);
-const s=this.txt(0,14,abilityName+' の伸び +10%（永続）',27,'#0d0d12').setOrigin(0.5,0);
-cont.add([g,t,s]); this.ui.fx.add(cont);
-this.burst(W/2,1080,VISUAL.particles.burst.gold,GOLDS);
-this.tweens.add({targets:cont,alpha:0,delay:SPEC.T.TOAST_TIME_MS,duration:300,onComplete:()=>cont.destroy()});
-this.log('特殊能力「'+name+'」を獲得！','#ffc93c');
-},
-checkMilestones(next){
-const hit=MILESTONES.filter(ms=>G.followers>=ms && !G.milestonesHit.has(ms));
-if(!hit.length){ next(); return; }
-hit.forEach(ms=>G.milestonesHit.add(ms));
-const big=Math.max(...hit);
-this.showWord(fmt(big)+'人突破',{holdMs:500,size:110});
-this.log('フォロワー '+fmt(big)+'人突破！','#4dd8e6');
-if(big>=1000 && G.frameStyle===0){ G.frameStyle=1; this.log('記念の衣装ガチャ（模し）で盤面の色が変わった ※順位には影響しない'); }
-if(big>=10000 && G.frameStyle===1){ G.frameStyle=2; this.log('記念の背景ガチャ（模し） ※順位には影響しない'); }
-this.time.delayedCall(900,next);
-},
-endMonth(){
-this.seqStart=Date.now();
-// T5: 月末確定は黒経由フェードで区切る (160+160ms)
-this.tweens.add({targets:this.ui.dark,alpha:0.65,duration:SPEC.TRANS.BLACK_MS[0],yoyo:true,hold:60});
-// 最終ボーダー更新: 一時停止 → ボーダーが動く → 見込み星が変わる (順に見せる)
-const oldBorders=G.borders;
-const outBefore=starOutlook(G.monthPoints, oldBorders);
-G.borders=rollBorders();
-const outAfter=starOutlook(G.monthPoints, G.borders);
-this.busy=true;
-this.log('最終ボーダー更新…', SPEC.COLOR_PAPER_CSS);
-this.time.delayedCall(500,()=>{
-this.animateMeterTicks(oldBorders, G.borders, 420, ()=>{
-if(outAfter!==outBefore){
-this.log('最終ボーダー更新: 星 '+(outAfter>=0?'+':'')+outAfter+' で月末確定へ', outAfter<outBefore?'#ff8fa8':'#ffc93c');
-this.ui.holdStar.setScale(1.35); this.tweens.add({targets:this.ui.holdStar,scale:1,duration:200,ease:'Back.easeOut'});
-} else this.log('最終ボーダー更新: 見込みは変わらず星 '+(outAfter>=0?'+':'')+outAfter, SPEC.COLOR_PAPER_CSS);
-this.refreshMeter();
-this.time.delayedCall(420,()=>{
-const oldCls=G.cls;
-G.stars=Math.max(0, G.stars+outAfter);
-G.starHistory.push(outAfter);
-G.cls=starClassOf(G.stars);
-if(G.cls>oldCls){ this.classUpFx(); this.log('星が貯まって '+window.STAR_CONFIG.classes[G.cls].name+' にクラスアップ！','#ffc93c'); }
-else if(G.cls<oldCls){ this.classDownFx(); this.log('星を全て失い '+window.STAR_CONFIG.classes[G.cls].name+' にクラスダウン','#ff8fa8'); }
-else if(outAfter!==0){ this.log('月末確定: 星 '+(outAfter>0?'+':'')+outAfter+'（現在 ★×'+G.stars+'）', outAfter>0?'#ffc93c':'#ff8fa8'); }
-else this.log('月末確定: 星 ±0（現在 ★×'+G.stars+'）');
-G.month++;
-this.ui.rows.forEach(r=>{ r.reel.setText('―'); r.reel.setColor('#8f86a3'); r.reelG.clear(); this.drawSlash(r.reelG,492,r.rowY+2,252,58,14,0x0d0d12,2,0x3a2f4d); });
-this.refreshHeader(); this.busy=false;
-this.time.delayedCall(SPEC.T.AFTER_YEAR_GAP_MS,()=>{ if(G.month>=12) this.terminal(); else this.monthStart(); });
+const bestRival=Math.max(...G.rivals.map(r=>r.followers));
+G.rivalPassedAtFinal = G.followers>bestRival;
+}
+// ---------- コメント生成 ----------
+showComments(forceKind){
+const C=CONTENT;
+let kind=forceKind;
+if(!kind){
+const bt=this.spinState? this.spinState.best:0;
+kind = bt>=6?'rainbow': bt>=5?'gold': bt>=4?'good':'normal';
+if(G.betrayalLastDay) kind='defense';
+}
+const counts=C.commentCount[kind]||C.commentCount.normal;
+let num=rnd(counts[0],counts[1]);
+const temp = G.betrayalLastDay? 0 : (avg()>=55?3: avg()>=42?2: avg()>=28?1:0);
+const speakers=[];
+const regN=Math.round(num*C.fanRegularShare), quasiN=Math.round(num*0.15);
+for(let i=0;i<regN;i++) speakers.push({name:C.fansRegular[rnd(0,C.fansRegular.length-1)],face:'face-fan'});
+for(let i=0;i<quasiN;i++) speakers.push({name:C.fansQuasi[rnd(0,C.fansQuasi.length-1)],face:'face-fan'});
+while(speakers.length<num) speakers.push({name:C.fansOther[rnd(0,C.fansOther.length-1)],face:'face-fan'});
+speakers.sort(()=>Math.random()-0.5);
+const shown=speakers.slice(-5);
+shown.forEach(sp=>{
+const words = G.betrayalLastDay? C.defenseWords : C.commentWords[temp];
+const w=words[rnd(0,words.length-1)];
+this.pushComment(sp.face, sp.name+': '+w, G.betrayalLastDay? '#4dd8e6':'#f5f2ea');
 });
-});
-});
-},
-classUpFx(){
-Snd.fanfare(); vib(SPEC.VIB.CLASSUP);
-const cls=window.STAR_CONFIG.classes[G.cls];
-this.showWord(cls.name,{holdMs:800,size:150,color: cls.id==='S'?'#ffc93c':SPEC.COLOR_PAPER_CSS});
-// 紙吹雪: ネオンピンク+白+金のみ (虹紙吹雪は使わない。虹は面の規則を優先)
-const em=this.add.particles(0,-20,'dot',{ speedY:{min:300,max:620}, speedX:{min:-40,max:40}, lifespan:SPEC.CONFETTI.fallMs, quantity:0, emitting:false, tint:[SPEC.COLOR_MAIN,0xffffff,SPEC.COLOR_GOLD], scale:{start:0.9,end:0.4} }).setDepth(47);
-const cev=this.time.addEvent({delay:70,repeat:19,callback:()=>{ em.emitParticleAt(rnd(0,W),-20,6); }});
-this.time.delayedCall(1600,()=>{ cev.remove(); this.time.delayedCall(1900,()=>em.destroy()); });
-if(cls.id==='S'){ const em2=this.add.particles(0,-20,'star',{ speedY:{min:260,max:520}, lifespan:SPEC.CONFETTI.fallMs, quantity:0, emitting:false, tint:[SPEC.COLOR_GOLD,0xffffff], scale:{start:0.35,end:0.15} }).setDepth(47);
-const cev2=this.time.addEvent({delay:140,repeat:9,callback:()=>{ em2.emitParticleAt(rnd(0,W),-20,3); }});
-this.time.delayedCall(1600,()=>{ cev2.remove(); this.time.delayedCall(1900,()=>em2.destroy()); }); }
-this.ui.meterRank.setScale(1.25); this.tweens.add({targets:this.ui.meterRank,scale:1,duration:300,ease:'Back.easeOut'});
-},
-classDownFx(){
-Snd.bad();
-this.tweens.add({targets:this.ui.dark,alpha:0.55,duration:200,yoyo:true,hold:350}); // 静かに暗転気味
-},
-// ---------- 終端 ----------
+if(G.betrayalLastDay && !shown.some(s=>C.fansRegular.includes(s.name))){
+this.pushComment('face-fan', C.fansRegular[0]+': '+C.defenseWords[0], '#4dd8e6');
+}
+}
+// ---------- 終端・結果 ----------
 terminal(){
-this.busy=true; this.clearArea(); this.refreshHeader();
-const score = avg() + 0.35*(Math.max(...G.vals)-avg()) + roleBonus() + Math.min(G.venueBonus,12) + 2.0*gauss()
-+ clamp(1.2*Math.log10(Math.max(1,G.followers/3000)), -2.4, 2.4); // 人気指標 (フォロワー) の順位への寄与は小さく中心化
-G.finalScore=score;
-const cls=window.STAR_CONFIG.classes[G.cls]; G.finalClass=cls;
-const SC=window.STAR_CONFIG;
-const pct=normCdf((score-SC.scoreMean)/SC.scoreSd);
-G.finalRank=clamp(Math.round((1-pct)*SC.cohortSize),1,SC.cohortSize);
-const head=this.txt(W/2,1330,'12ヶ月が終わった。最終クラス確定…',36,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}).setOrigin(0.5);
-this.ui.area.add(head);
-let c=0; const iv=this.time.addEvent({delay:90,repeat:14,callback:()=>{ Snd.countTick(c++/14); }});
-this.time.delayedCall(1500,()=>{ iv.remove(); Snd.boom(); this.bandWipe2(()=>this.showResult(cls,score)); });
-},
-// T7: 結果カード入りは最格 (斜め帯2本 + 黒保持300ms)
-bandWipe2(midFn){
-if(this._wiping){ if(midFn) midFn(); return; }
-this._wiping=true;
-const b1=this.add.rectangle(-420,H/2,340,2600,SPEC.COLOR_MAIN).setRotation(-0.14).setDepth(70);
-const b2=this.add.rectangle(-680,H/2,70,2600,SPEC.COLOR_PAPER).setRotation(-0.14).setDepth(70);
-let midDone=false;
-this.tweens.add({targets:[b1,b2],x:'+=1900',duration:480,ease:'Cubic.easeInOut',
-onUpdate:()=>{ if(!midDone && b1.x>W/2-200){ midDone=true;
-this.ui.dark.setAlpha(0.9);
-this.time.delayedCall(SPEC.TRANS.BAND2_HOLD_MS,()=>{ this.ui.dark.setAlpha(0); if(midFn) midFn(); });
-} },
-onComplete:()=>{ b1.destroy(); b2.destroy(); this._wiping=false; }});
-},
-fitText(t, maxW){ let s=parseInt(t.style.fontSize,10)||28; while(t.width>maxW && s>18){ s-=2; t.setFontSize(s); } },
-showResult(cls,score){
-this.clearArea();
-G.finished=true; clearRunSave();
-this.ui.status.setText('フォロワー '+fmt(G.followers)+'人　順位 '+fmt(G.finalRank)+'位');
-const SC=window.STAR_CONFIG;
-const topRainbow = cls.id==='S' && G.finalRank<=SC.rainbowRankWithin; // 虹は S の中でも最上位帯だけ
-const inheritPts = SC.inheritPointsByClass[G.cls];
-saveInherit(inheritPts);
-const titles = G.freezeSeen? '覚醒した凡人': cls.id==='S'?'時代の顔': G.reviveCount>=2?'不死鳥': cls.id==='A'?'トップ配信者': cls.id==='B'?'人気の立役者': '声出し番長';
-// 結果カード (盤面を覆う大きなパネル)
-const card=this.add.graphics().setDepth(9);
-card.fillStyle(0x000000,0.6); card.fillPoints(this.slashPts(28,540,748,1140,30),true);
-if(topRainbow){ let k=0; const ev=this.time.addEvent({delay:140,repeat:20,callback:()=>{ card.clear(); card.fillStyle(0x000000,0.6); card.fillPoints(this.slashPts(28,540,748,1140,30),true); this.drawSlash(card,18,530,748,1140,30,0x0d0d12,6,RAINBOW[k++%RAINBOW.length]); }});
-this.time.delayedCall(3000,()=>{ ev.remove(); this.drawSlash(card,18,530,748,1140,30,0x0d0d12,6,SPEC.COLOR_GOLD); });
-this.drawSlash(card,18,530,748,1140,30,0x0d0d12,6,RAINBOW[0]);
-} else {
-this.drawSlash(card,18,530,748,1140,30, cls.id==='S'?0x2a2008:0x0d0d12, 5, cls.id==='S'?SPEC.COLOR_GOLD:SPEC.COLOR_PAPER);
+this.busy=true; this.clearArea();
+const finalAvg=avg();
+const score=finalAvg*6 + roleBonus()*8 + Math.min(40, Math.log10(Math.max(1,G.followers))*10);
+const rank=currentRank();
+G.finalScore=Math.round(score); G.finalRank=rank; G.finalClass=G.cls; G.finished=true;
+clearRunSave();
+const inherit=SC0.inheritPointsByClass[G.cls];
+saveInherit(loadInherit()+inherit);
+this.time.delayedCall(400,()=>this.bandWipeResult());
 }
-this.ui.area.add(card);
-const X=52; let Y=566;
-let lineIdx=0;
-const addLine=(str,size,color,bold)=>{ const t=this.txt(X,Y,str,size,color,{fontStyle:bold?'bold':'normal'}); t.setAlpha(0); this.ui.area.add(t); Y+=size*1.45;
-// 結果カードの項目は 90ms ずらしで順に開示する (P8 STAGGER_CARD)
-const d=lineIdx++*SPEC.MOTION.STAGGER_CARD_MS; this.time.delayedCall(d,()=>t.setAlpha(1)); return t; };
-addLine('― 結果 ―',34,SPEC.COLOR_MAIN_CSS,true);
-const titleT=addLine('称号: '+titles,44, topRainbow?'#ffe14a':SPEC.COLOR_PAPER_CSS,true);
-if(topRainbow){ // 最高評価だけ黒地に白文字の反転+虹 (全面虹はここだけ)
-let k=0; const ev=this.time.addEvent({delay:140,repeat:20,callback:()=>{ titleT.setColor(css(RAINBOW[k++%RAINBOW.length])); }});
-this.time.delayedCall(3000,()=>{ ev.remove(); titleT.setColor('#ffe14a'); });
+bandWipeResult(){
+const band=this.add.rectangle(-420,H/2,340,2600,SPEC.COLOR_MAIN).setRotation(-0.14).setDepth(70);
+const band2=this.add.rectangle(-560,H/2,180,2600,SPEC.COLOR_GOLD).setRotation(-0.14).setDepth(70);
+this.tweens.add({targets:[band,band2],x:'+=1500',duration:380,ease:'Cubic.easeIn'});
+this.time.delayedCall(380,()=>{ this.showResult();
+this.tweens.add({targets:[band,band2],x:'+=1500',duration:380,ease:'Cubic.easeOut',onComplete:()=>{ band.destroy(); band2.destroy(); }}); });
 }
-// ハイライト: レア順ルールで最初に一致した1件だけを1行に (内容仕様 第5章)
-const hl = G.freezeSeen? 'ハイライト: 伝説のフリーズを起こした人生'
-: G.reviveCount>0? 'ハイライト: '+G.reviveCount+'度の復活劇を見せた'
-: G.bestRainbowVenue? 'ハイライト: '+G.bestRainbowVenue+'で虹を引いた'
-: G.recovered? 'ハイライト: 炎上から見事に回復した'
-: G.rivalPassedAtFinal? 'ハイライト: 最終月にライバルを抜いた'
-: 'ハイライト: 最高グレード '+gradeOf(Math.max(...G.vals))+' に到達';
-addLine(hl,30,SPEC.COLOR_GOLD_CSS,true);
-addLine('最終クラス: '+cls.name+'（確定）', cls.id==='S'?54:44, cls.id==='S'?SPEC.COLOR_GOLD_CSS:SPEC.COLOR_PAPER_CSS, true);
-addLine('同期デビュー '+fmt(COHORT)+'人中 '+fmt(G.finalRank)+'位',32,SPEC.COLOR_PAPER_CSS);
-addLine('総合 '+Math.round(avg()*6)+' / フォロワー '+fmt(G.followers)+'人',32,SPEC.COLOR_PAPER_CSS);
-addLine('成長の型: '+TYPE_NAMES[G.gtype],30,'#b9aec4');
-const hist=G.venueLog.slice(-3);
-this.fitText(addLine('会場履歴: '+(hist.length?hist.join(' / '):'なし'),28,'#b9aec4'), W-104);
-addLine('復活 '+G.reviveCount+'回 / バズ期 '+G.rushMonths+'ヶ月'+(G.freezeSeen?' / フリーズ覚醒あり':''),28,'#b9aec4');
-addLine('星の推移: '+G.starHistory.map(d=>(d>0?'+':'')+d).join(' ')+' → ★×'+G.stars,28,'#b9aec4');
-if(G.specBuffs.length){
-addLine('特殊能力: '+G.specBuffs.map(b=>b.name).join(' / '),32,SPEC.COLOR_GOLD_CSS,true);
-} else addLine('特殊能力: なし',28,'#b9aec4');
-this.fitText(addLine('才能配分: '+TYPES[G.typeKey].abilities.map((a,i)=>a+G.alloc[i]).join(' '),26,'#b9aec4'), W-104);
-addLine('継承ポイント +'+inheritPts+' を獲得（次回の割り振りプールへ）',30,SPEC.COLOR_GOLD_CSS,true);
-// 素質ピップ開示 (P3: 開始2300ms / 間隔260ms)
-const pipLbl=this.txt(X,Y+6,'素質 設定'+(G.talent+1)+' を判別中…',28,'#b9aec4'); this.ui.area.add(pipLbl); Y+=44;
+showResult(){
+this.clearArea(); this.busy=false;
+this.stageFlicker(false);
+// 結果画面では能力行・コメント・ステータスを隠し、結果の面だけを見せる
+this.ui.rows.forEach(r=>r.setVisible(false));
+this.ui.commentRows.forEach(r=>{ r.icon.setVisible(false); r.t.setText(''); });
+this.ui.status.setVisible(false); this.ui.status2.setVisible(false); this.ui.statusChip.clear();
+this.ui.commentHead.setVisible(false); this.ui.abilLabel.setVisible(false); this.ui.totalTxt.setVisible(false);
+if(window.BGM) BGM.setMode('normal');
+const u=this.ui, cls=SC0.classes[G.finalClass];
+const rainbowTop = G.finalClass===4 && G.finalRank<=SC0.rainbowRankWithin;
+if(rainbowTop){ this.setChara('buzz'); this.stageFlicker(true); }
+else this.setChara(G.finalClass>=2?'joy': G.finalClass===0?'sad':'normal');
+const cont=this.add.container(0,0); u.area.add(cont);
+const head=this.txt(44,214,'RESULT ― 90日間の記録',34,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); cont.add(head);
+const big=this.txt(44,252,cls.name+' 到達',96, rainbowTop?'#ffffff': (cls.id==='S'?'#ffc93c':'#f5f2ea'),{fontStyle:'bold'}); cont.add(big);
+const line=this.txt(44,368,'最終順位 '+fmt(G.finalRank)+'位 / 120,000人 ・ フォロワー '+fmt(G.followers)+'人 ・ 星 '+G.stars,31,'#f5f2ea'); cont.add(line);
+// ハイライト枠
+const hl=this.highlightLine();
+const hg=this.add.graphics(); this.drawSlash(hg,44,428,692,118,18,0x17101f,3, rainbowTop? SPEC.COLOR_GOLD: SPEC.COLOR_PAPER); cont.add(hg);
+const hlt=this.txt(66,452,'ハイライト\n'+hl,30,'#ffc93c',{wordWrap:{width:648},lineSpacing:6}); cont.add(hlt);
+// 星の推移グラフ枠
+const gg=this.add.graphics(); this.drawSlash(gg,44,570,692,240,18,0x120d18,3,SPEC.COLOR_PAPER); cont.add(gg);
+const gt=this.txt(66,584,'星の推移（90日）',26,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); cont.add(gt);
+const lineG=this.add.graphics(); cont.add(lineG);
+const trail=G.starTrail.length? G.starTrail: [G.stars];
+const maxS=Math.max(10,...trail);
+lineG.lineStyle(4,0xffc93c,1); lineG.beginPath();
+trail.forEach((s,i)=>{ const x=66+i*(648/Math.max(1,trail.length-1)), y=786-(s/maxS)*160; if(i===0) lineG.moveTo(x,y); else lineG.lineTo(x,y); });
+lineG.strokePath();
+lineG.fillStyle(0xffc93c,1); trail.forEach((s,i)=>{ if(i%15===0||i===trail.length-1){ const x=66+i*(648/Math.max(1,trail.length-1)), y=786-(s/maxS)*160; lineG.fillCircle(x,y,5); } });
+// 詳細枠
+const dg=this.add.graphics(); this.drawSlash(dg,44,834,692,300,18,0x17101f,3,SPEC.COLOR_PAPER); cont.add(dg);
+const plus2=G.starHistory.filter(x=>x===2).length, plus1=G.starHistory.filter(x=>x===1).length, zero=G.starHistory.filter(x=>x===0).length, minus=G.starHistory.filter(x=>x===-1).length;
+const specNames=G.specBuffs.map(b=>b.name).join('、')||'なし';
+const det=[
+'星の日次内訳: +2が'+plus2+'日 / +1が'+plus1+'日 / ±0が'+zero+'日 / -1が'+minus+'日',
+G.matchLog.length? '試合: '+G.matchLog.slice(0,2).join(' / ') : '試合記録なし',
+'特殊能力: '+specNames,
+'フォロワー節目: '+(G.milestonesHit.size? [...G.milestonesHit].map(fmt).join(' / ')+'人 突破':'なし'),
+'復活 '+G.reviveCount+'回 ・ バズ期RUSH '+G.rushDays+'日 ・ フリーズ '+(G.freezeSeen?'あり':'なし'),
+'継承ポイント +'+SC0.inheritPointsByClass[G.finalClass]+'（累計 '+loadInherit()+'pt）'
+].join('\n');
+const dt=this.txt(66,852,det,25,'#cfc4d8',{wordWrap:{width:648},lineSpacing:7}); cont.add(dt);
+// 設定判別 (ピップ開示)
+const pipLbl=this.txt(44,1160,'素質設定（開示）',28,SPEC.COLOR_MAIN_CSS,{fontStyle:'bold'}); cont.add(pipLbl);
 for(let i=0;i<6;i++){
-const pip=this.add.rectangle(X+16+i*52,Y+30,32,32,0x3a2f4d).setOrigin(0.5); this.ui.area.add(pip);
-this.time.delayedCall(SPEC.T.PIP_START_MS+i*SPEC.T.PIP_GAP_MS,()=>{
-if(i<G.talent+1){ pip.fillColor = topRainbow? RAINBOW[i%RAINBOW.length] : SPEC.COLOR_GOLD; Snd.pip(i, i===G.talent); }
-if(i===5) pipLbl.setText('素質: 設定'+(G.talent+1)+' / 成長の型 '+TYPE_NAMES[G.gtype]);
-});
+const on=i<=G.talent;
+const c=this.add.circle(70+i*64,1224,22, on? TIER_COLORS[i+1>6?6:i+1]: 0x3a2f4d).setAlpha(on?1:0.4); cont.add(c);
+if(on) this.time.delayedCall(600+i*260,()=>{ Snd.pip(i, i===G.talent); c.setScale(1.25); this.time.delayedCall(120,()=>c.setScale(1)); });
 }
-Y+=64;
-const prob=this.txt(X,Y,'確率: 素質 設定1-6 [25,30,25,13,5,2]% / フリーズ 0.008% / 復活 虹の月33% / RUSH継続率60%',26,'#8f86a3');
-prob.setWordWrapWidth(W-104); this.ui.area.add(prob);
-// 紙吹雪 (カード表示 +780ms)
-this.time.delayedCall(SPEC.T.CARD_PARTY_DELAY_MS,()=>{
-if(cls.id==='A'||cls.id==='S'){ this.burst(W/2,600, topRainbow? SPEC.RAIN.partyRainbow : SPEC.RAIN.partyGold, topRainbow? RAINBOW: GOLDS, 0.8); }
-});
-this.button(W/2,1606,560,104,'もう一周（'+(G.lifeNo+1)+'回目の人生へ）',{color:SPEC.COLOR_MAIN, fontSize:36, onTap:()=>{ const lt=G.typeKey; this.alloc=null;
-// T8: 終了後は軽く (クロスフェード 250ms)
-this.tweens.add({targets:this.ui.dark,alpha:1,duration:125,onComplete:()=>{ this.showAlloc(lt); this.tweens.add({targets:this.ui.dark,alpha:0,duration:125}); }});
-}});
+const note=this.txt(44,1272,'S到達率は較正で約0.3%（40,000周シミュレーション）。\nこの結果は実在の配信活動とは連動しません。',24,'#8f86a3',{lineSpacing:6}); cont.add(note);
+if(rainbowTop){ Snd.rainbow(); this.burst(W/2,444,120,RAINBOW,1.4); }
+else if(G.finalClass===4) Snd.fanfare();
+this.mainButton('もう一周',{onTap:()=>{ this.stageFlicker(false); this.wipe(()=>this.showAlloc(G.typeKey)); }});
 }
-});
+highlightLine(){
+const C=CONTENT;
+if(G.reviveCount>0) return '虹を失いかけた日から '+G.reviveCount+'回 復活した';
+if(G.buzzSeen) return '大バズでフォロワーが跳ねたシーズンだった';
+const best=Math.max(...G.milestonesHit.size? [...G.milestonesHit]:[0]);
+if(best>=10000) return 'フォロワー'+fmt(best)+'人突破のシーズンだった';
+if(G.matchLog.length) return G.matchLog[0];
+return '静かに実力を積んだ90日だった';
+}
+}
 
-const __game = new Phaser.Game({
-type: Phaser.AUTO, parent:'game', width:W, height:H,
-backgroundColor: SPEC.COLOR_BG_CSS,
-scale:{ mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH},
+// ---------- 起動 ----------
+window.addEventListener('pointerdown',()=>{ Snd.ensure(); },{once:false});
+new Phaser.Game({
+type: Phaser.AUTO, parent:'game', backgroundColor:'#0d0d12',
+scale:{ mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH, width:W, height:H },
+render:{ antialias:true, roundPixels:false },
 scene:[GameScene]
 });
-
-// テスト用デバッグフック (ゲーム動作には影響しない)
-window.SLOT_DEBUG = { getG: ()=>G, starClassOf, starOutlook, suSamplingTables,
-getScene: ()=> __game.scene.scenes[0] };
+window.SLOT_DEBUG = { getG:()=>G, starClassOf, starOutlook, suSamplingTables, getScene:()=>window.__slotScene||null };
