@@ -187,10 +187,17 @@ this.comments=[];
 this.buildLayout();
 this.lastInput=Date.now();
 this.baseScale=1; this._skipping=false; this.skipLocked=false; this.seqStart=0;
+this._tapQueue=false; // 入力の先行受付 (最大1つ。消費は mainButton)
 this.input.on('pointerdown',()=>{ this.lastInput=Date.now();
 Snd.ensure(); if(window.BGM && G && !G.finished && BGM.mode==='off') BGM.start(G.rush? 'battle':'normal');
 if(this.busy && !this.skipLocked && !this._skipping && this.seqStart && Date.now()-this.seqStart>UX.SKIP_UNLOCK_MS){
 this._skipping=true; this.time.timeScale=10; this.tweens.timeScale=10;
+}
+// 先行受付: 演出中の「進みたい」タップを1つだけ貯め、演出明けの主要ボタンで消費する。
+// 条件はスキップ解禁と同一 (開始直後のタップ=演出を開始したタップ自体は貯めない)。
+// スキップ不可区間 (skipLocked) とイベント表示中 (evLayer) は受け付けない。
+if(this.busy && !this.skipLocked && !this.evLayer && this.seqStart && Date.now()-this.seqStart>UX.SKIP_UNLOCK_MS){
+this._tapQueue=true;
 }
 });
 this.time.addEvent({delay:1000,loop:true,callback:()=>{ if(Date.now()-this.lastInput>SPEC.T.IDLE_STOP_MS){ if(this.ui.decorStar) this.ui.decorStar.setVisible(false); } else if(this.ui.decorStar) this.ui.decorStar.setVisible(true); }});
@@ -549,7 +556,15 @@ if(opts.onTap) opts.onTap();
 this.ui.area.add(cont);
 return cont;
 }
-mainButton(label,opts={}){ this.setFixedVisible(true); return this.button(W/2,1572,460,132,label,Object.assign({fontSize:46},opts)); }
+mainButton(label,opts={}){ this.setFixedVisible(true); const b=this.button(W/2,1572,460,132,label,Object.assign({fontSize:46},opts));
+// 先行受付の消費: 演出中に貯めたタップがあれば、このボタンを1回だけ自動で実行する
+// (発火前に手動タップでボタンが消えていたら実行しない — 二重進行の防止)
+if(this._tapQueue && !opts.disabled && opts.onTap && G && !G.finished){
+this._tapQueue=false;
+const f=opts.onTap;
+this.time.delayedCall(90,()=>{ if(b.active && G && !G.finished){ Snd.press(); f(); } });
+}
+return b; }
 choiceButtons(items){ // items: [{label, sub, color, textColor, onTap}] 2〜3個を固定位置に
 this.setFixedVisible(false); // 横並び選択肢と固定サイドボタンの重なりを避ける
 const n=items.length, w= n===2? 352: 240, gap=(W-80-n*w)/(n-1||1);
@@ -594,10 +609,24 @@ const L=this.ui.edgeL,R=this.ui.edgeR; L.fillColor=color; R.fillColor=color;
 let n=0; const ev=this.time.addEvent({delay:VISUAL.intensity.edgeFlash.blinkMs,repeat:(blinks||VISUAL.intensity.edgeFlash.blinks)*2-1,callback:()=>{ const on=(n++%2===0); L.setAlpha(on?0.85:0); R.setAlpha(on?0.85:0); }});
 this.time.delayedCall(VISUAL.intensity.edgeFlash.blinkMs*(blinks||2)*2+40,()=>{ ev.remove(); L.setAlpha(0); R.setAlpha(0); });
 }
+edgeGlow(color,holdMs){
+  // 緊張の減法: 点滅 (edgeFlash) でなく、画面端が弱く灯って静かに消える。
+  // 裏切り・敗北の提示に使う (全面の赤や強いシェイクの代わり。情報は落とさない)
+  const L=this.ui.edgeL,R=this.ui.edgeR; L.fillColor=color; R.fillColor=color;
+  this.tweens.killTweensOf([L,R]);
+  L.setAlpha(0); R.setAlpha(0);
+  this.tweens.add({targets:[L,R],alpha:0.32,duration:140,ease:'Quad.easeOut'});
+  this.tweens.add({targets:[L,R],alpha:0,duration:520,delay:140+(holdMs||500),ease:'Quad.easeIn'});
+}
+badMoment(){
+  // 裏切り・敗北の共通提示: エッジグロー + BGMローパス半拍 (圧だけ下げる)
+  this.edgeGlow(0xff3b52, 500);
+  if(window.BGM) BGM.lowpassPulse(SPEC.SE.LOWPASS_MS);
+}
 // ---------- 画面遷移 (SPEC.T) ----------
 showTitle(){
 if(this.cleanupEvent) this.cleanupEvent();
-this.busy=false; this.clearArea();
+this.busy=false; this._tapQueue=false; this.clearArea();
 this.setChromeVisible(false);
 const u=this.ui;
 const cont=this.add.container(0,0); u.area.add(cont);
@@ -617,7 +646,7 @@ this.mainButton('はじめる',{onTap:()=>{ this.wipe(()=>this.showAlloc(null));
 if(loadInherit()>0){ const it=this.txt(W/2,1330,'継承ポイント '+loadInherit()+'pt 保有中（才能に+'+loadInherit()+'点）',26,SPEC.COLOR_MAIN_CSS).setOrigin(0.5,0); cont.add(it); }
 }
 showAlloc(typeKey, alloc){
-this.busy=false; this.clearArea();
+this.busy=false; this._tapQueue=false; this.clearArea();
 this.hideStageChrome();
 const u=this.ui;
 const pool=allocPool();
@@ -675,7 +704,7 @@ holder.on('pointerup',clear); holder.on('pointerout',clear);
 return { remove:clear };
 }
 showPolicy(){
-this.busy=false; this.clearArea();
+this.busy=false; this._tapQueue=false; this.clearArea();
 this.hideStageChrome();
 const u=this.ui, mi=monthIdxOf(G.day);
 const head=this.txt(44,216,(mi+1)+'ヶ月目の方針',54,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
@@ -750,7 +779,7 @@ this.mainButton(sub? label+'\n'+sub : label,{fontSize:40, subSize:24, onTap:()=>
 }
 showFork(){
 G.forkShown=true;
-this.clearArea(); this.busy=false;
+this.clearArea(); this.busy=false; this._tapQueue=false;
 this.hideStageChrome();
 const u=this.ui;
 const head=this.txt(44,216,'45日目 ― 分かれ道',52,SPEC.COLOR_PAPER_CSS,{fontStyle:'bold'}); u.area.add(head);
@@ -918,6 +947,7 @@ this.time.delayedCall(400+stage*V.stepIntervalMs,()=>{ texts.forEach(t=>t.destro
 };
 const runCutin=(type,cb)=>{
 const V=VISUAL.cutin;
+if(window.BGM) BGM.duck(SPEC.SE.DUCK_MS); // カットイン確定の直前: BGMを半拍落とす (帯の着地で戻る)
 const bh=H*V.bandHeightRatio;
 const cont=this.add.container(0,0).setDepth(57); u.fx.add(cont);
 const g=this.add.graphics();
@@ -1120,7 +1150,9 @@ this.busy=false;
 if(G.day>=TOTAL_DAYS){ this.terminal(); return; }
 this.dayStart();
 };
-if(G.cls>oldCls){ this.classFx(true,endDay); }
+if(G.cls>oldCls){ // 最格の確定の直前: BGMを半拍落として空白を作ってから昇格演出に入る
+if(window.BGM) BGM.duck(SPEC.SE.DUCK_MS);
+this.time.delayedCall(SPEC.SE.DUCK_MS,()=>this.classFx(true,endDay)); }
 else if(G.cls<oldCls){ this.classFx(false,endDay); }
 else this.time.delayedCall(300,endDay);
 });
@@ -1160,7 +1192,7 @@ if(!G.agency) lossRate*=CONTENT.fork.soloBetrayalMul;
 const loss=Math.floor(G.followers*lossRate);
 G.followers=Math.max(1,G.followers-loss);
 if(G.monthTrack) G.monthTrack.betrayalLoss+=loss;
-Snd.bad(); this.setChara('sad');
+Snd.bad(); this.badMoment(); this.setChara('sad');
 this.log('裏切り発生（'+(happened==='mid'?'大':'小')+'）: フォロワー -'+fmt(loss)+'人'+(foreshadow?'（予兆どおり）':''),'#ff3b52');
 if(Math.random()<0.7) this.pushComment('face-fan', CONTENT.defenseWords[rnd(0,CONTENT.defenseWords.length-1)], '#4dd8e6');
 return;
@@ -1225,7 +1257,7 @@ this.pushComment('face-fan', C.fansRegular[0]+': '+C.defenseWords[0], '#4dd8e6')
 }
 // ---------- 終端・結果 ----------
 terminal(){
-this.busy=true; this.clearArea();
+this.busy=true; this._tapQueue=false; this.clearArea();
 const finalAvg=avg();
 const score=finalAvg*6 + roleBonus()*8 + Math.min(40, Math.log10(Math.max(1,G.followers))*10);
 const rank=currentRank();
@@ -1233,6 +1265,7 @@ G.finalScore=Math.round(score); G.finalRank=rank; G.finalClass=G.cls; G.finished
 clearRunSave();
 const inherit=SC0.inheritPointsByClass[G.cls];
 saveInherit(loadInherit()+inherit);
+if(G.finalClass===4 && window.BGM) BGM.duck(SPEC.SE.DUCK_MS); // 結果カード最高評価 (S) の直前の空白
 this.time.delayedCall(400,()=>this.bandWipeResult());
 }
 bandWipeResult(){

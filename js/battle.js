@@ -58,7 +58,7 @@ const pt = result==='great'? R.great : result==='good'? R.good : result==='ok'? 
 let fGain=0;
 if(result==='great'){ fGain=Math.max(8, Math.round(G.followers*0.05)); Snd.fanfare(); }
 else if(result==='good'){ fGain=Math.max(3, Math.round(G.followers*0.02)); Snd.good(); }
-else if(result==='fail'){ Snd.bad(); }
+else if(result==='fail'){ Snd.bad(); this.badMoment(); }
 G.followers+=fGain;
 let specMsg='';
 if((result==='great' && Math.random()<SC0.spec.rateOnGreat) || (result==='good' && Math.random()<SC0.spec.rateOnGood)){
@@ -221,6 +221,7 @@ const GB_RIVAL_ORDER=['新人みお','DJ雷太','星野ひかり'];
 const rivalName=GB_RIVAL_ORDER[Math.floor(G.matchCount/2) % GB_RIVAL_ORDER.length];
 const rival=G.rivals.find(r=>r.name===rivalName) || G.rivals[G.matchCount % G.rivals.length];
 const token=this.evBegin('ギフトバトル vs '+rival.name, '応援メーターの競り合い。盛り上げの使いどころが勝敗を分ける', 0.45);
+this.clearArea(); // 前画面の「イベントへ進む」を残すと、対戦中のタップが貫通して試合が再起動してしまう (型Aと同処理)
 if(window.BGM) BGM.setMode('battle');
 this.setStageBg('stage');
 // 試合の主能力は週替わり (試合ペアごとに全能力を一巡する。dayStart の予告表示と同式)
@@ -237,13 +238,22 @@ const RIVAL_COEF={ '星野ひかり':1.15, 'DJ雷太':1.0, '新人みお':0.85 }
 const rivalCoef = RIVAL_COEF[rival.name]!=null? RIVAL_COEF[rival.name] : 1.0;
 const S={ you:0, foe:0, elapsed:0, charges:GB.boostCharges, boostUntil:0, yokokuDone:false, finalDone:false, done:false, mainIdx,
 youRate: 6 + G.vals[mainIdx]*0.55 + G.vals[MENTAL[G.typeKey]]*0.30,
-foeRate: rivalCoef * (3 + (G.vals[mainIdx]*1.0 + 3 + G.matchCount*0.2 + rnd(0,6))*0.55 + G.vals[MENTAL[G.typeKey]]*0.30), nextGift: 900 };
+foeRate: rivalCoef * (3 + (G.vals[mainIdx]*1.0 + 3 + G.matchCount*0.2 + rnd(0,6))*0.55 + G.vals[MENTAL[G.typeKey]]*0.30), nextGift: 900,
+giftChain: 0, giftChainAt: 0 };
 // 1ステップ分の蓄積 (通常ループとスキップ時の早送りシミュレーションで共用する)
 const stepBattle=(dt)=>{
 S.elapsed+=dt;
 const boostMul = Date.now()<S.boostUntil? GB.boostMul : 1;
 const finalMul = S.elapsed>=GB.durationMs*0.85? 1.3: 1;
-S.you += S.youRate * (dt/1000) * boostMul * finalMul * (0.7+Math.random()*0.6);
+// 劣勢時の隠れた救済 (公表しない): 累積差の比率が開いた分だけ自分の伸びを裏で底上げする。
+// 式と定数は simulate-v4.mjs の移植と一致させること
+const RB=GB.rubberBand;
+let rbMul=1;
+const tot=S.you+S.foe;
+if(tot>0){ const deficitR=(S.foe-S.you)/tot;
+if(deficitR>RB.minDeficit){ const timeK=RB.timeBase + (1-RB.timeBase)*(S.elapsed/GB.durationMs);
+rbMul=1+Math.min(RB.maxMul-1, (deficitR-RB.minDeficit)*RB.slope)*timeK; } }
+S.you += S.youRate * (dt/1000) * boostMul * finalMul * rbMul * (0.7+Math.random()*0.6);
 S.foe += S.foeRate * (dt/1000) * finalMul * (0.7+Math.random()*0.6);
 if(S.elapsed>=S.nextGift){ S.nextGift=S.elapsed+rnd(1100,2400);
 const toYou=Math.random()< S.youRate/(S.youRate+S.foeRate);
@@ -275,7 +285,14 @@ const loop=this.evEvery(GB.tickMs,()=>{
 if(S.done) return;
 const giftEv=stepBattle(GB.tickMs);
 if(Date.now()>=S.boostUntil && bc.text.includes('ブースト中')) bc.setText('残り '+S.charges+' 回（'+(GB.boostMs/1000)+'秒ブースト）');
-if(giftEv){ Snd.gift(giftEv.size); this.giftFly(giftEv.toYou,giftEv.size); }
+if(giftEv){
+if(giftEv.toYou){ // 自分の連続ギフト取得で音程が逐級上がる (上限 maxStep、resetMs 無取得でリセット)
+const nowMs=Date.now();
+S.giftChain = (nowMs - S.giftChainAt <= GB.giftChain.resetMs)? Math.min(S.giftChain+1, GB.giftChain.maxStep+1) : 1;
+S.giftChainAt=nowMs;
+Snd.gift(giftEv.size, S.giftChain-1);
+} else Snd.gift(giftEv.size);
+this.giftFly(giftEv.toYou,giftEv.size); }
 const maxV=Math.max(40,S.you,S.foe);
 bars.youBar.width=4+556*(S.you/maxV); bars.foeBar.width=4+556*(S.foe/maxV);
 bars.youVal.setText(fmt(S.you)); bars.foeVal.setText(fmt(S.foe));
@@ -305,7 +322,7 @@ const fGain=Math.max(fr[1], Math.round(G.followers*fr[0]));
 G.followers+=fGain; G.matchCount++;
 G.matchLog.unshift('ギフトバトル '+(res==='win'?'勝利':res==='draw'?'引分':'敗北')+' vs '+rival.name);
 if(res==='win'){ Snd.winJingle(); this.burst(390,444,50,[0xff2e9a,0xffffff,0x4dd8e6],1.1); }
-else if(res==='lose') Snd.loseJingle(); else Snd.good();
+else if(res==='lose'){ Snd.loseJingle(); this.badMoment(); } else Snd.good();
 // 因果行は定型文でなく実測ベース: 相手レートと自分のレートの差から逆算する
 const needed = Math.max(1, Math.ceil((S.foeRate - S.youRate)/0.55));
 const cause = res==='win'
@@ -319,6 +336,7 @@ cause, chara: res==='win'?'joy': res==='lose'?'sad':'normal' }); });
 rankingBattle(){
 const RK=DAY.ranking;
 const token=this.evBegin('ランキング戦', '応援ptレース ― 順位は報酬帯で区切られる。区間ごとに攻め/堅実を選べる', 0.45);
+this.clearArea(); // 前画面の「イベントへ進む」を残すと、レース中のタップが貫通して試合が再起動してしまう (型Aと同処理)
 if(window.BGM) BGM.setMode('battle');
 this.setStageBg('stage');
 // 主能力はギフトバトルと週替わりで共通 (試合ペアごとに一巡)
@@ -362,9 +380,18 @@ if(S.paused||S.done) return;
 S.elapsed+=RK.tickMs;
 const inFinal = S.elapsed>=RK.durationMs*0.66;
 const mul = inFinal? RK.finalRushMul: 1;
+// 劣勢時の隠れた救済 (公表しない): 上位帯ボーダー (3位) との差の比率に応じて自分の伸びを底上げする。
+// 式と定数は simulate-v4.mjs の移植と一致させること
+const RBd=RK.rubberBand;
+const borderPts=[...entrants].sort((a,b)=>b.pts-a.pts)[2].pts;
+let youRbMul=1;
+const myPts=entrants[0].pts;
+if(borderPts>0 && myPts<borderPts){ const deficitR=(borderPts-myPts)/borderPts;
+const timeK=RBd.timeBase + (1-RBd.timeBase)*(S.elapsed/RK.durationMs);
+youRbMul=1+Math.min(RBd.maxMul-1, deficitR*RBd.slope)*timeK; }
 entrants.forEach(e=>{
 let r=e.skill*mul*(0.7+Math.random()*0.6);
-if(e.you){ r*=S.stanceMul; if(S.elapsed<S.stallUntil) r*=0.3; }
+if(e.you){ r*=S.stanceMul*youRbMul; if(S.elapsed<S.stallUntil) r*=0.3; }
 else r*=e.surge;
 e.pts += r*(RK.tickMs/1000);
 });
@@ -420,7 +447,7 @@ const fGain=Math.max(3, Math.round(G.followers*band.followerRate));
 G.followers+=fGain; G.matchCount++;
 G.matchLog.unshift('ランキング戦 '+rank+'位（'+band.name+'）');
 if(rank<=3){ Snd.winJingle(); this.burst(390,444,50,[0xff2e9a,0xffffff,0x4dd8e6],1.1); }
-else if(rank>=7) Snd.loseJingle(); else Snd.good();
+else if(rank>=7){ Snd.loseJingle(); this.badMoment(); } else Snd.good();
 // 因果行は実測ベース: 上位帯までのpt差と、自分の区間判断に触れる
 const stanceTxt = info && info.stances.length? ' 区間の判断は '+info.stances.join(' → ')+' だった' : '';
 const cause = rank<=3? mainName+' '+Math.round(G.vals[info? info.mainIdx:0])+' の集客が効いて上位帯に入った。'+stanceTxt

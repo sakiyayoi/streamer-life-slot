@@ -91,7 +91,14 @@ window.DAY_CONFIG = {
     // 較正 (simulate-v4 実測): ×2.3×3秒では使用時勝率が98%になり「押せば勝ち」だった。
     // ×1.6×2秒で ブーストなし勝率40%級 / 使用時60%級 (好プレイのご褒美として機能する帯)
     rewardPt: { win: 8, draw: 4, lose: 2 },
-    followerRate: { win: [0.06, 20], draw: [0.02, 8], lose: [0.005, 0] }
+    followerRate: { win: [0.06, 20], draw: [0.02, 8], lose: [0.005, 0] },
+    // 劣勢時の隠れた救済 (ラバーバンド。公表しない: UI・ログには出さない)
+    // 累積ptの差の比率 deficitR=(foe-you)/(you+foe) が minDeficit を超えた分だけ、
+    // 自分の伸びに slope を掛けて底上げする (上限 maxMul)。時間係数は
+    // timeBase→1.0 と経過割合で線形に強まる (残り時間が少ないほど効く)。
+    rubberBand: { minDeficit: 0.03, slope: 0.75, maxMul: 1.18, timeBase: 0.55 },
+    // 連続ギフト取得の音程階段 (audio.js の Snd.gift が step を受ける)
+    giftChain: { maxStep: 8, resetMs: 3000 }
   },
   // ---- 試合2: ランキング戦 (プチラン/ギフラン写像・多人数レース) ----
   ranking: {
@@ -101,6 +108,10 @@ window.DAY_CONFIG = {
     finalRushMul: 1.3,           // 最終区間は全員 伸び率 ×1.3
     attackMul: 1.5,              // 攻め: レート ×1.5
     attackFailRateBase: 0.30,    // 攻めの失速判定 (能力で変動)
+    // 劣勢時の隠れた救済 (ラバーバンド。公表しない)
+    // 上位帯ボーダー (3位) のptとの差の比率 deficitR=(border-my)/border に
+    // slope を掛けて自分の伸びを底上げする (上限 maxMul)。時間係数はギフトバトルと同形。
+    rubberBand: { slope: 0.45, maxMul: 1.18, timeBase: 0.55 },
     entrants: 8,                 // 自分 + ライバル3 + 同期4
     // 報酬帯 (ゲーム内の帯名称。実在制度名・報酬額は転載しない)
     bands: [

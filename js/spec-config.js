@@ -98,7 +98,13 @@ window.SPEC = {
     COUNT_DB: -31, COUNT_RATE_PER: 0.6,
     GRADEUP_DB: -18, ROLE_UP_DB: -15, ROLE_DOWN_DB: -21,
     CUT_DB: -9, BOOM_DB: [-7, -15],
-    MASTER: 0.9
+    MASTER: 0.9,
+    // 決め手の前の音の空白 (BGMダッキング): 最格の確定 (クラスアップ/カットイン/
+    // 結果カード最高評価) の直前に BGM を半拍落とす。SILENCE_SLOTS の「無音の信号」
+    // とは別レイヤー (あちらは完全な無音、こちらは一瞬の音量低下) で混同しない。
+    DUCK_MS: 260,
+    // 緊張の減法: 裏切り・敗北時に BGM をローパスで半拍くぐもらせる (圧だけ下げる)
+    LOWPASS_MS: 300, LOWPASS_FREQ: 520
   },
   SILENCE_SLOTS: ['freeze-still', 'revive-dark'], // 無音を信号にするのはこの2箇所だけ
 

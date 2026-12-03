@@ -4,6 +4,8 @@
  * - BGM: WebAudioシンセループ。通常時 (静かなアルペジオ) と RUSH/試合時 (駆動系) の2系統
  * - 無音を信号に使うのはフリーズ静止部と復活暗転部の2箇所だけ (従来規則を維持)。
  *   BGMはその区間だけ止める (BGM.duckSilence)。
+ * - それとは別レイヤーで、最格の確定の直前には BGM.duck (半拍の音量低下)、
+ *   裏切り・敗北時には BGM.lowpassPulse (半拍のローパス) を使う (SPEC.SE.DUCK_MS 等)。
  * - ミュート: localStorage に保存。AUDIO.isMuted() を Snd/BGM 双方が見る。
  * - iOS対策: AudioContext はユーザー操作 (pointerdown) で ensure/resume する。
  */
@@ -61,10 +63,13 @@ const Snd = {
   rushIn(){ [440,554,659,880].forEach((f,i)=>this.tone(f,0.15,'square',-16,i*0.09)); },
   fanfare(){ [523,659,784,1046].forEach((f,i)=>this.tone(f,0.16,'triangle',window.SPEC.SE.GRADEUP_DB,i*0.08)); this.gold(); },
   // ---- v4 追加SE (役割ごとに作り分け) ----
-  gift(size){ // ギフト: 小=ポップ、中=きらめき、大=アルペジオ+輝き
-    if(size>=3){ [880,1108,1318,1760].forEach((f,i)=>this.tone(f,0.14,'triangle',-13,i*0.05)); this.noise(0.25,-24,0,6000); }
-    else if(size===2){ [880,1174,1568].forEach((f,i)=>this.tone(f,0.10,'triangle',-16,i*0.045)); }
-    else this.tone(740+Math.random()*160,0.07,'sine',-19);
+  gift(size, step){ // ギフト: 小=ポップ、中=きらめき、大=アルペジオ+輝き
+    // step (任意): 連続取得の音程階段。ペンタトニックの半音列を逐級上がる (上限は呼び出し側で制限)
+    const ladder=[0,2,4,7,9,12,14,16,19];
+    const mul = step? Math.pow(2, ladder[Math.min(step,ladder.length-1)]/12) : 1;
+    if(size>=3){ [880,1108,1318,1760].forEach((f,i)=>this.tone(f*mul,0.14,'triangle',-13,i*0.05)); this.noise(0.25,-24,0,6000); }
+    else if(size===2){ [880,1174,1568].forEach((f,i)=>this.tone(f*mul,0.10,'triangle',-16,i*0.045)); }
+    else this.tone((740+Math.random()*160)*mul,0.07,'sine',-19);
   },
   boostOn(){ this.tone(280,0.35,'sawtooth',-15,0,940); [523,659,784].forEach((f,i)=>this.tone(f,0.12,'square',-18,0.05+i*0.05)); this.noise(0.3,-22,0,2500); },
   checkpoint(){ this.tone(660,0.09,'square',-16); this.tone(990,0.13,'square',-16,0.1); },
@@ -82,13 +87,28 @@ window.Snd = Snd;
 // 通常: Am–F–C–G / 96bpm / パッド+アルペジオ+控えめハット
 // 試合・RUSH: Am–Am–F–G / 138bpm / キック+ベース8分+アルペジオ16分+スネア
 const BGM = {
-  mode:'off', step:0, bar:0, nextTime:0, timer:null, gainNode:null, _silence:false,
+  mode:'off', step:0, bar:0, nextTime:0, timer:null, gainNode:null, filterNode:null, _silence:false,
   CHORDS_N: [[110,220,261.6,329.6],[87.3,174.6,220,261.6],[130.8,196,261.6,329.6],[98,196,246.9,293.7]], // Am F C G (root, ..)
   CHORDS_B: [[110,220,261.6,329.6],[110,220,261.6,329.6],[87.3,174.6,220,261.6],[98,196,246.9,293.7]], // Am Am F G
   ensureCtx(){ Snd.ensure(); if(!Snd.ctx) return false;
-    if(!this.gainNode){ this.gainNode=Snd.ctx.createGain(); this.gainNode.gain.value = window.AUDIO.isMuted()?0:0.5; this.gainNode.connect(Snd.ctx.destination); }
+    if(!this.gainNode){ this.gainNode=Snd.ctx.createGain(); this.gainNode.gain.value = window.AUDIO.isMuted()?0:0.5;
+      // 出力段にローパスを1段挟む (通常は 18kHz で実質素通り。lowpassPulse の時だけ絞る)
+      this.filterNode=Snd.ctx.createBiquadFilter(); this.filterNode.type='lowpass'; this.filterNode.frequency.value=18000; this.filterNode.Q.value=0.4;
+      this.gainNode.connect(this.filterNode); this.filterNode.connect(Snd.ctx.destination); }
     return true; },
   applyMute(){ if(this.gainNode && Snd.ctx){ this.gainNode.gain.setTargetAtTime(window.AUDIO.isMuted()?0:0.5, Snd.ctx.currentTime, 0.05); } },
+  duck(ms){ // 決め手の前の音の空白: 最格の確定の直前に BGM を半拍落とす
+    // 「無音の信号」2箇所 (duckSilence) とは別レイヤー。無音区間中はそちらが優先するので触らない
+    if(this._silence || !this.ensureCtx()) return;
+    const t=Snd.ctx.currentTime, base = window.AUDIO.isMuted()?0:0.5, dur=(ms||window.SPEC.SE.DUCK_MS)/1000;
+    const g=this.gainNode.gain;
+    g.cancelScheduledValues(t); g.setTargetAtTime(0.0001, t, 0.015);
+    g.setTargetAtTime(base, t+dur, 0.05); },
+  lowpassPulse(ms){ // 緊張の減法: 裏切り・敗北の瞬間に BGM を半拍くぐもらせる
+    if(!this.ensureCtx() || !this.filterNode) return;
+    const t=Snd.ctx.currentTime, f=this.filterNode.frequency, dur=(ms||window.SPEC.SE.LOWPASS_MS)/1000;
+    f.cancelScheduledValues(t); f.setTargetAtTime(window.SPEC.SE.LOWPASS_FREQ, t, 0.02);
+    f.setTargetAtTime(18000, t+dur, 0.05); },
   start(mode){ if(!this.ensureCtx()) return; if(this.mode===mode && this.timer) return;
     this.mode=mode; this.step=0; this.bar=0; this.nextTime=Snd.ctx.currentTime+0.06;
     if(!this.timer) this.timer=setInterval(()=>this._tick(),40); },

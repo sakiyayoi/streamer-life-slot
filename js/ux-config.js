@@ -50,7 +50,7 @@ AUTOSAVE_AT: 'month-boundary', // 月境界で状態保存、月初から復元
 // §8 気持ちよさ
 PRESS: { scale: 0.93, downMs: 70, upMs: 200, easeDown: 'Quad.easeOut', easeUp: 'Back.easeOut'},
 LONGPRESS: { delayMs: 400, repeatMs: 90},
-INPUT_BUFFER: 0, // 演出中の先行入力は受け付けない
+INPUT_BUFFER: 1, // 演出中の「進む/スピン」タップを最大1つだけ先行受付し、演出終了直後の主要ボタンで消費する (連打で複数日進む事故防止のため1つまで・消費時クリア。スキップ不可区間とイベント表示中は受け付けない)
 DISABLED_BLINK_MS: 600, // 不可ボタンの理由表示の点滅周期
 MONTH_TIME_MAX_MS: 10000, // 通常月の演出上限
 MONTH_TIME_MAX_LEGEND_MS: 20000,// 伝説月 (フリーズ/復活/虹) の上限
